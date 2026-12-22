@@ -30,6 +30,7 @@ class _Udp:
     def __init__(self, address):
         self.address = address
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.socket.bind(("", 0))  # Windows cannot receive on an unbound socket
         self.socket.setblocking(False)
         self.mav = mavlink.MAVLink(self, srcSystem=1, srcComponent=1)
         self.mav.robust_parsing = True
