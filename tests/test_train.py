@@ -118,3 +118,93 @@ def test_exit_code_1_when_the_loss_did_not_fall(monkeypatch, tmp_path, capsys):
 
     assert exit_info.value.code == 1
     assert re.search(r"loss \S+ -> \S+", capsys.readouterr().out)
+
+
+class Stopped(BaseException):
+    """Stands in for the run being stopped."""
+
+
+def run_stopped(monkeypatch, out, steps):
+    """Train until step `steps`; the file's content and the network's mode at each step."""
+    seen, nets, real = [], [], train.loss
+
+    class Watched(Net):
+        def __init__(self):
+            super().__init__()
+            nets.append(self)
+
+    def loss(output, maps, mask):
+        seen.append((out.read_bytes() if out.exists() else None, nets[0].training))
+        if len(seen) == steps:
+            raise Stopped
+        return real(output, maps, mask)
+
+    monkeypatch.setattr(train, "Net", Watched)
+    monkeypatch.setattr(train, "loss", loss)
+    with pytest.raises(Stopped):
+        train.main(["--minutes", "10", "--batch", "2", "--device", "cpu", "--out", str(out)])
+    return [content for content, _ in seen], [training for _, training in seen]
+
+
+def test_run_stopped_at_its_first_step_leaves_a_model_in_a_new_folder(monkeypatch, tmp_path):
+    out = tmp_path / "new" / "deeper" / "gates.onnx"
+
+    run_stopped(monkeypatch, out, 1)
+
+    Detector(out)
+
+
+def test_saves_every_save_minutes_while_training(monkeypatch, tmp_path):
+    monkeypatch.setattr(train, "SAVE_MINUTES", 1e-9, raising=False)  # due after every step
+    out = tmp_path / "gates.onnx"
+
+    contents, training = run_stopped(monkeypatch, out, 3)
+
+    assert None not in contents and len(set(contents)) == 3  # a newer model at each step
+    assert all(training)  # a save leaves the network training
+    Detector(out)
+
+
+def test_no_save_before_save_minutes_have_passed(monkeypatch, tmp_path):
+    assert 5 <= getattr(train, "SAVE_MINUTES", 0) <= 15
+    monkeypatch.setattr(train, "SAVE_MINUTES", 1000)
+    out = tmp_path / "gates.onnx"
+
+    contents, _ = run_stopped(monkeypatch, out, 3)
+
+    assert None not in contents and len(set(contents)) == 1
+
+
+def test_save_replaces_the_file_instead_of_writing_into_it(tmp_path):
+    torch.manual_seed(0)
+    path, old = tmp_path / "net.onnx", tmp_path / "old.onnx"
+    train.export(Net(), path)
+    saved = path.read_bytes()
+    old.hardlink_to(path)  # sees any write into the existing file
+
+    train.export(Net(), path)
+
+    assert old.read_bytes() == saved
+    assert path.read_bytes() != saved
+    Detector(path)
+
+
+def test_interrupted_save_keeps_the_last_model(monkeypatch, tmp_path):
+    torch.manual_seed(0)
+    path = tmp_path / "net.onnx"
+    train.export(Net(), path)
+    saved = path.read_bytes()
+
+    def cut_off(model, args, f, *rest, **options):
+        if hasattr(f, "write"):
+            f.write(b"half a model")
+        else:
+            with open(f, "wb") as file:
+                file.write(b"half a model")
+        raise Stopped
+
+    monkeypatch.setattr(torch.onnx, "export", cut_off)
+    with pytest.raises(Stopped):
+        train.export(Net(), path)
+
+    assert path.read_bytes() == saved
