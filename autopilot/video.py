@@ -13,7 +13,8 @@ from autopilot.vision.pose import locate
 
 FPS = 30
 STEPS_PER_FRAME = 4  # of the 120 Hz physics
-MARK = (0, 255, 0)
+# One per detection of a frame: green, magenta, cyan, white, yellow, light blue.
+COLORS = ((0, 255, 0), (255, 0, 255), (255, 255, 0), (255, 255, 255), (0, 255, 255), (255, 160, 90))
 TEXT_RIGHT, TEXT_BOTTOM = 200, 96  # the area of the text at the top left
 
 
@@ -29,11 +30,12 @@ def _overlay(image, lines):
 def _mark(image, detections, attitude):
     """Outline and corners of each found gate, with its distance and score beside it."""
     labels = []  # (x, y, width) of those already written
-    for found in detections:
+    for i, found in enumerate(detections):
+        color = COLORS[i % len(COLORS)]
         corners = np.round(found.corners).astype(np.int32)
-        cv2.polylines(image, [corners], True, MARK, 1, cv2.LINE_AA)
+        cv2.polylines(image, [corners], True, color, 1, cv2.LINE_AA)
         for corner in corners:
-            cv2.circle(image, corner.tolist(), 3, MARK, 1, cv2.LINE_AA)
+            cv2.circle(image, corner.tolist(), 3, color, 1, cv2.LINE_AA)
         pose = locate(found.corners, attitude)
         text = f"{found.score:.2f}"
         if pose is not None:
@@ -51,8 +53,8 @@ def _mark(image, detections, attitude):
             if x < other_x + other_width and other_x < x + width and abs(y - other_y) < height + 4:
                 y = other_y + height + 4
         labels.append((x, y, width))
-        for color, thickness in (((0, 0, 0), 3), (MARK, 1)):
-            cv2.putText(image, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, thickness,
+        for ink, thickness in (((0, 0, 0), 3), (color, 1)):
+            cv2.putText(image, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, ink, thickness,
                         cv2.LINE_AA)
 
 
