@@ -3,3 +3,21 @@
 One line per project term, so agents and humans use the same words:
 
 `- <term>: <meaning in this project>`
+
+- official simulator: the AI Grand Prix simulator that qualification runs on; we do not have it in this repository
+- stand-in: our own server that imitates the official simulator's UDP interface, with RotorPy physics behind it
+- dcl: package name for everything that speaks the official simulator's interface
+- autopilot: any object with `step(Observation) -> Command`
+- Observation: what the autopilot gets each step: IMU, attitude, optional camera frame, optional exact state
+- Command: what the autopilot returns: thrust from 0 to 1 and three body rates in rad/s
+- exact state: true position and velocity from our simulator, passed only by the RotorPy link in races, never by the stand-in or client
+- NED: world axes north, east, down, in metres
+- forward-right-down: body axes; positive pitch raises the nose, positive yaw turns right
+- specific force: what an accelerometer measures, acceleration without gravity; level hover reads [0, 0, -9.81] in body axes
+- link: the RotorPy wrapper that converts axes and thrust; nothing else touches RotorPy's axes
+- nominal drone: the simulated drone with no randomisation
+- hover thrust: the 0 to 1 thrust that holds the nominal drone level; 0.25 at thrust/weight 4
+- gate pass: the drone's centre crosses the next gate's plane in the right direction with the whole sphere inside the opening
+- gate hit: the drone's sphere touches the frame of any gate
+- seed: the number that fixes a course and its mass, thrust and drag factors
+- lost frame: a camera frame with a missing chunk, or skipped in frame_id after the first frame
