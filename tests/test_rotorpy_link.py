@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+from rotorpy.vehicles.hummingbird_params import quad_params
 from scipy.spatial.transform import Rotation
 
 from autopilot.sim.rotorpy_link import DT, MAX_THRUST_TO_WEIGHT, RotorpyLink
@@ -66,7 +67,11 @@ def test_zero_thrust_falls_and_reads_no_specific_force(start_rate):
     obs = fly(sim, 60, thrust=0.0)
     assert obs.exact.position[2] > START[2] + 0.8
     assert obs.exact.velocity[2] > 3.5
-    np.testing.assert_allclose(obs.accel, 0, atol=0.5)
+    # What is left is air drag. At zero thrust RotorPy's rate loop turns a
+    # rounding-size rate error into rotor speed through a square root, so some
+    # starts and machines keep two rotors slowly turning (0.07 m/s^2 more).
+    drag = quad_params["c_Dz"] * obs.exact.velocity[2] ** 2 / quad_params["mass"]
+    np.testing.assert_allclose(obs.accel, [0, 0, -drag], atol=0.1)
 
 
 def test_thrust_is_linear_in_the_command():
