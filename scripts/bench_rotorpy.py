@@ -16,7 +16,7 @@ parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else
 args = parser.parse_args()
 
 n = args.drones
-device = torch.device(args.device)
+device = torch.zeros(1, device=args.device).device  # RotorPy needs the indexed name (cuda:0)
 params = BatchedMultirotorParams([quad_params | {"k_w": 40}] * n, n, device)
 weight = quad_params["mass"] * params.g
 hover_speed = (weight / (4 * quad_params["k_eta"])) ** 0.5
