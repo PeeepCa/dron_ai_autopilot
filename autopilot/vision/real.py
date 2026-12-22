@@ -46,6 +46,8 @@ def _gate(row, size, K, distortion):
     # An unmarked corner is written as 0 0 and must not be used as a place.
     box = values[1:3] + _SQUARE * values[3:5] / 2 * OPENING / OUTER
     raw = np.where(known[:, None], marks[:, :2], box) * size
+    # Two corners marked at one place cannot both be right.
+    known &= ((raw[:, None] == raw).all(axis=2) & known).sum(axis=1) <= 1
     stop = (cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 50, 1e-9)
     corners = cv2.undistortPointsIter(raw[:, None], K, distortion, None, _OURS, stop)[:, 0]
     # Far out the lens model has no inverse, and the place found does not project back.
