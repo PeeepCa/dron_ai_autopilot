@@ -13,6 +13,7 @@ SIZE = (384, 640)  # network input: the image padded at the bottom
 GRID = (SIZE[0] // STRIDE, SIZE[1] // STRIDE)
 VECTOR = 64.0  # pixels per unit of the corner-to-centre vectors
 THRESHOLD = 0.3
+PEAKS = 16  # most corners of one kind taken from a frame
 MODEL = Path(__file__).resolve().parents[2] / "models" / "gates.onnx"
 
 
@@ -47,45 +48,42 @@ def encode(corners, visible, centres):
 def decode(raw):
     """Detections from the network's 20 channels (heatmaps as logits), best first."""
     heat = 1 / (1 + np.exp(-raw[:4]))
-    peaks = []
+    peaks, kinds = [], []
     for k in range(4):
         top = cv2.dilate(heat[k], np.ones((3, 3), np.uint8))
-        for y, x in zip(*np.nonzero((heat[k] == top) & (heat[k] > THRESHOLD))):
+        ys, xs = np.nonzero((heat[k] == top) & (heat[k] > THRESHOLD))
+        for i in np.argsort(-heat[k, ys, xs], kind="stable")[:PEAKS]:
+            y, x = ys[i], xs[i]
             point = (np.array([x, y]) + 0.5 + raw[4 + 2 * k : 6 + 2 * k, y, x]) * STRIDE
             vector = raw[12 + 2 * k : 14 + 2 * k, y, x] * VECTOR
-            peaks.append((float(heat[k, y, x]), k, point, point + vector, np.linalg.norm(vector)))
+            peaks.append((heat[k, y, x], point, point + vector, np.linalg.norm(vector)))
+            kinds.append(k)
+    if len(set(kinds)) < 4:
+        return []
+    scores, points, centres, sizes = (np.array(column) for column in zip(*peaks))
 
-    # Each corner joins the gate whose predicted centre and size fit it best.
-    gates = []
-    for score, k, point, centre, size in sorted(peaks, key=lambda p: -p[0]):
-        best, best_cost = None, np.inf
-        for gate in gates:
-            if k in gate["corners"]:
-                continue
-            apart = np.linalg.norm(gate["centre"] - centre)
-            larger = max(size, gate["size"])
-            alike = min(size, gate["size"]) > 0.4 * larger
-            cost = apart + abs(size - gate["size"])
-            if apart < max(6, 0.35 * larger) and alike and cost < best_cost:
-                best, best_cost = gate, cost
-        if best is None:
-            gates.append({"corners": {k: (point, score)}, "centre": centre, "size": size})
-        else:
-            n = len(best["corners"])
-            best["centre"] = (best["centre"] * n + centre) / (n + 1)
-            best["size"] = (best["size"] * n + size) / (n + 1)
-            best["corners"][k] = (point, score)
+    # Every set of one corner of each kind is a candidate gate.
+    kinds = np.array(kinds)
+    each = (np.flatnonzero(kinds == k) for k in range(4))
+    quads = np.stack(np.meshgrid(*each, indexing="ij"), axis=-1).reshape(-1, 4)
+    apart = np.linalg.norm(centres[quads] - centres[quads].mean(axis=1, keepdims=True), axis=2)
+    size = sizes[quads].mean(axis=1)
+    alike = (np.minimum(sizes[quads], size[:, None]) > 0.4 * np.maximum(sizes[quads], size[:, None])).all(axis=1)
+    edges = np.roll(points[quads], -1, axis=1) - points[quads]
+    after = np.roll(edges, -1, axis=1)
+    turns = edges[..., 0] * after[..., 1] - edges[..., 1] * after[..., 0]
+    convex = (turns > 0).all(axis=1)  # and clockwise on the screen
+    keep = alike & convex & (apart.max(axis=1) < np.maximum(6, 0.35 * size))
+    spread = apart[keep] + np.abs(sizes[quads[keep]] - size[keep, None])
+    off = np.linalg.norm(centres[quads[keep]].mean(axis=1) - points[quads[keep]].mean(axis=1), axis=1)
+    order = np.argsort((spread.mean(axis=1) + off) / size[keep], kind="stable")
 
-    found = []
-    for gate in gates:
-        if len(gate["corners"]) < 4:
-            continue
-        corners = np.array([gate["corners"][k][0] for k in range(4)])
-        edges = np.roll(corners, -1, axis=0) - corners
-        turns = edges[:, 0] * np.roll(edges[:, 1], -1) - edges[:, 1] * np.roll(edges[:, 0], -1)
-        if (turns > 0).all():  # convex and clockwise on the screen
-            score = float(np.mean([gate["corners"][k][1] for k in range(4)]))
-            found.append(Detection(corners, score))
+    # The most consistent candidates are taken first; each corner is used once.
+    found, used = [], set()
+    for quad in quads[keep][order].tolist():
+        if used.isdisjoint(quad):
+            used.update(quad)
+            found.append(Detection(points[quad], float(scores[quad].mean())))
     return sorted(found, key=lambda d: -d.score)
 
 
