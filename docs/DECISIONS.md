@@ -20,7 +20,7 @@ One line per architecture decision, newest last, written by the architect on mai
 - D12 (2026-12-22): camera follows the intrinsics, 90 degrees horizontal and about 58.7 vertical | why: the 2026 text says 90 vertical, which contradicts fx = fy = 320 at 640x360 | tasks: T7
 - D13 (2026-12-22): loops are paced by perf_counter deadlines with catch-up | why: sleeps on Windows can be as coarse as 15.6 ms, too slow for 60 Hz and 120 Hz | tasks: T9, T10
 - D14 (2026-12-22): check.py also requires 90% of expected frames | why: 0 lost frames is also true when no frame arrives | tasks: T10
-- D15 (2026-12-22): on the Jetson, run with `uv run --no-sync` after installing NVIDIA's torch | why: a plain `uv run --extra batched` would put the locked PyPI torch back | tasks: T12
+- D15 (2026-12-22): on the Jetson, run with `uv run --no-sync` after installing NVIDIA's torch | why: a plain `uv run --extra batched` would put the locked PyPI torch back | tasks: T13
 - D16 (2026-12-22): assumption: max thrust/weight is 4 and thrust is linear in the 0 to 1 command | why: neither figure is known for the race drone; Hummingbird's own is about 10 | tasks: T4, T5, T9
 - D17 (2026-12-22): assumption: the client listens for MAVLink on UDP 14550 and for camera packets on 5600; ports are parameters | why: the spec gives no MAVLink port; a 2026 team repository reports 14550 | tasks: T9, T10
 - D18 (2026-12-22): assumption: telemetry is HEARTBEAT, ATTITUDE and HIGHRES_IMU at 120 Hz, commands are SET_ATTITUDE_TARGET with type_mask 128, no arming step | why: our spec does not name the messages | tasks: T9, T10
@@ -30,4 +30,5 @@ One line per architecture decision, newest last, written by the architect on mai
 - D22 (2026-12-22): assumption: a gate frame or ground hit ends the race, flying around a gate does not | why: strictest simple rule; the official penalty is unknown | tasks: T3, T6
 - D23 (2026-12-22): assumption: the controller is given the gate map | why: gate detection is out of scope; whether the map is given in the race is unknown | tasks: T5
 - D24 (2026-12-22): IMU data is noise-free in this batch | why: nothing here estimates state from it; noise belongs with state estimation | tasks: T4
-- D25 (2026-12-22): Linux only for now, with no Windows setup or checks, but no Linux-only code in autopilot/ | why: Josef has no Windows PC now; the 2026 official simulator needed one, so the move stays cheap | tasks: T1, T6, T9, T10, T12
+- D25 (2026-12-22): Linux only for now, with no Windows setup or checks, but no Linux-only code in autopilot/ | why: Josef has no Windows PC now; the 2026 official simulator needed one, so the move stays cheap | tasks: T1, T6, T9, T10, T13
+- D26 (2026-12-22): a flight video is saved from the drone's camera | why: Josef asked to see flights; races are headless | tasks: T12

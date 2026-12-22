@@ -18,6 +18,7 @@ One autopilot interface that flies a randomised gate course in RotorPy using exa
 
 - `uv run --extra dev pytest -q` -> all tests pass.
 - `uv run python -m autopilot.race --seeds 100` -> prints `finished 100/100` on 10-gate courses with mass, thrust and drag each randomised by up to 10%, exit 0.
+- `uv run python -m autopilot.video --seed 0 --out flight.mp4` -> saves a 640x360, 30 fps video of a finished race from the drone's camera, exit 0.
 - `uv run python -m autopilot.dcl.check --seconds 60` -> the same autopilot code connects to the stand-in over UDP; prints 0 lost frames, at least 90% of the expected frames and a command rate from 50 to 99 Hz, exit 0. This proves the connection, timing and message format only: the interface sends no position, so the autopilot just holds level here.
 - `uv run --extra batched python scripts/bench_rotorpy.py --drones 1024 --steps 200` -> prints steps per second and the device used, exit 0. On the Jetson, Josef runs it with `uv run --no-sync` so that uv keeps NVIDIA's torch.
 - `bash scripts/check.sh` -> exit 0.

@@ -6,7 +6,7 @@ autopilot/types.py       Observation, Command, Autopilot contract
 autopilot/course.py      random gate courses, pass/hit checks
 autopilot/sim/           RotorPy link: axes, IMU, randomisation
 autopilot/controller.py  exact-state controller
-autopilot/race.py        headless races by seed
+autopilot/race.py        races by seed; video.py saves one
 autopilot/camera.py      projection, plain gate images
 autopilot/dcl/           vision packets, stand-in, client, check
 scripts/                 factory scripts, RotorPy benchmark
