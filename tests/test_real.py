@@ -313,3 +313,39 @@ def test_real_figures_are_printed_and_do_not_change_a_pass(data, capsys):
 def test_good_real_figures_do_not_rescue_a_failure(data, capsys):
     plain, with_real, _ = evaluated(data, capsys, on_scenes=lambda found: [])
     assert plain == with_real == 1
+
+
+def test_a_corner_where_the_lens_model_has_no_inverse_is_not_used(tmp_path):
+    """Near the raw image's corners, undistorting gives a place that does not project back."""
+    from autopilot.vision import real
+
+    calibrations = tmp_path / "src" / "camera_calibration"
+    calibrations.mkdir(parents=True)
+    for name, (K, D) in (("a-trackRATM", TRACK), ("ap-ellipse-lemniscate", ELLIPSE)):
+        (calibrations / f"calib_{name}.json").write_text(json.dumps({"mtx": K, "dist": [D]}))
+    lost = (27, 446)  # raw pixels of the marked bottom left corner
+    # TL, TR, BR in our camera. The second gate is rolled 0.72 rad by its two good
+    # edges, and only 0.47 rad if the lost corner's wrong place is counted too.
+    gates = {"05a-ellipse": [(60, 180), (180, 180), (180, 300)],
+             "07a-ellipse": [(110, 100), (230.3, 205.5), (124.8, 325.8)]}
+    for flight, good in gates.items():
+        folder = tmp_path / "src" / "autonomous" / f"flight-{flight}"
+        folder.mkdir(parents=True)
+        rays = np.column_stack((good, np.ones(3))) @ np.linalg.inv(OURS).T
+        raw = np.vstack((distorted(rays, ELLIPSE), lost))
+        low, high = raw.min(axis=0), raw.max(axis=0)
+        row = [0, *((low + high) / 2 / RAW), *((high - low) / RAW)]
+        for point in raw:
+            row += [*(point / RAW), 2]
+        cv2.imwrite(str(folder / "00000_1.jpg"), np.zeros((RAW[1], RAW[0], 3), np.uint8))
+        (folder / "00000_1.txt").write_text(" ".join(str(v) for v in row) + "\n")
+
+    real.convert(tmp_path / "src", tmp_path / "out")
+    samples = real.load(tmp_path / "out")
+
+    assert len(samples) == 1  # the rolled gate's frame is left out
+    _, corners, visible, centres = samples[0]
+    good = np.array(gates["05a-ellipse"])
+    assert visible.tolist() == [[True, True, True, False]]
+    assert np.abs(corners[0, :3] - good).max() < 0.5
+    assert np.isnan(centres[0]).all() or np.abs(centres[0] - (good[0] + good[2]) / 2).max() < 0.5
