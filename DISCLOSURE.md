@@ -1,0 +1,30 @@
+# Disclosure
+
+The [2026 official rules](https://www.theaigrandprix.com/official-rules/) of the AI Grand Prix allowed generative AI and open-source software if they are disclosed in writing. This file is that disclosure. Check the rules again before you send an entry.
+
+## AI tools
+
+Claude Code, with the models Claude Opus 5.6 and Claude Sonnet 5.6, wrote the specification, code, tests and documents of this project.
+
+## Open-source packages
+
+These are the direct dependencies. Versions are from `uv.lock`. Licences are from the metadata of the installed packages (the Python 3.13 versions on x86_64 Linux). The packages have their own dependencies, which are listed in `uv.lock`.
+
+| Package | Version | Used for | Licence |
+|---|---|---|---|
+| rotorpy | 3.0.0 | drone physics | MIT |
+| numpy | 2.2.6 (Python 3.10), 2.4.6 (3.11), 2.5.5 (3.12 and newer) | arrays | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 |
+| scipy | 1.15.3 (Python 3.10), 1.17.1 (3.11), 1.18.1 (3.12 and newer) | rotations | BSD |
+| pymavlink | 2.4.50 | MAVLink messages | LGPLv3; its licence file puts generated message code under MIT |
+| opencv-python-headless | 4.11.0.86 | images and video | Apache 2.0; the package files are MIT and include third-party licences |
+| pytest (extra `dev`) | 9.2.0 | tests | MIT |
+| torch (extra `batched`) | 2.14.1 (Python 3.10), 2.16.0 (3.11 and newer) | batched simulation | Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib |
+| torchdiffeq (extra `batched`) | 0.2.5 | batched simulation | MIT |
+| roma (extra `batched`) | 1.8.1 | batched simulation | BSD-3-Clause |
+
+On the Jetson, torch comes from NVIDIA and numpy is 1.26.1, so those versions differ from this table. The Jetson setup is not yet tested.
+
+## Other sources
+
+- No code was copied from other teams.
+- The project started from `claude-factory-template` (task scripts, agent rules). Its rules and loop borrow from coding-agent guidelines in [andrej-karpathy-skills](https://github.com/multica-ai/andrej-karpathy-skills) and from the program.md and keep-only-what-passes loop in [autoresearch](https://github.com/karpathy/autoresearch).

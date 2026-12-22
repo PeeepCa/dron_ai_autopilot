@@ -1,0 +1,18 @@
+[project]
+name = "autopilot"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+    "rotorpy>=3,<4",
+    "numpy",
+    "scipy",
+    "pymavlink",
+    "opencv-python-headless<4.12",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+batched = ["torch", "torchdiffeq", "roma"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
