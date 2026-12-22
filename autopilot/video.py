@@ -1,4 +1,4 @@
-"""One race filmed from the drone: `python -m autopilot.video --seed N --out FILE.mp4`."""
+"""One race filmed from the drone: `python -m autopilot.video --seed N --out FILE.mp4 [--detect]`."""
 
 import argparse
 import sys
@@ -8,9 +8,13 @@ import numpy as np
 
 from autopilot import camera, race
 from autopilot.course import random_course
+from autopilot.vision.detector import Detector
+from autopilot.vision.pose import locate
 
 FPS = 30
 STEPS_PER_FRAME = 4  # of the 120 Hz physics
+MARK = (0, 255, 0)
+TEXT_RIGHT, TEXT_BOTTOM = 200, 96  # the area of the text at the top left
 
 
 def _overlay(image, lines):
@@ -22,7 +26,37 @@ def _overlay(image, lines):
                         cv2.LINE_AA)
 
 
-def record(seed, path):
+def _mark(image, detections, attitude):
+    """Outline and corners of each found gate, with its distance and score beside it."""
+    labels = []  # (x, y, width) of those already written
+    for found in detections:
+        corners = np.round(found.corners).astype(np.int32)
+        cv2.polylines(image, [corners], True, MARK, 1, cv2.LINE_AA)
+        for corner in corners:
+            cv2.circle(image, corner.tolist(), 3, MARK, 1, cv2.LINE_AA)
+        pose = locate(found.corners, attitude)
+        text = f"{found.score:.2f}"
+        if pose is not None:
+            text = f"{np.linalg.norm(pose[0]):.1f} m {text}"
+        (width, height), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+        (left, top), (right, _) = corners.min(axis=0).tolist(), corners.max(axis=0).tolist()
+        # Right of the gate, or left of it at the image's edge.
+        x = right + 8 if right + 8 + width <= camera.WIDTH else left - 8 - width
+        x = min(max(x, 2), camera.WIDTH - width - 2)
+        y = min(max(top + height, height + 2), camera.HEIGHT - 6)
+        if x < TEXT_RIGHT and y - height < TEXT_BOTTOM:
+            y = TEXT_BOTTOM + height
+        # Below any label it would cover.
+        for other_x, other_y, other_width in sorted(labels, key=lambda label: label[1]):
+            if x < other_x + other_width and other_x < x + width and abs(y - other_y) < height + 4:
+                y = other_y + height + 4
+        labels.append((x, y, width))
+        for color, thickness in (((0, 0, 0), 3), (MARK, 1)):
+            cv2.putText(image, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, thickness,
+                        cv2.LINE_AA)
+
+
+def record(seed, path, detector=None):
     """Fly one race into an MP4; returns its race.Result and the frame count."""
     writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), FPS,
                              (camera.WIDTH, camera.HEIGHT))
@@ -35,6 +69,8 @@ def record(seed, path):
         nonlocal steps, frames
         if steps % STEPS_PER_FRAME == 0:
             image = camera.draw(gates, obs.exact.position, obs.attitude)
+            if detector:
+                _mark(image, detector(image), obs.attitude)
             _overlay(image, (
                 f"time {obs.time:.2f} s",
                 f"speed {np.linalg.norm(obs.exact.velocity):.1f} m/s",
@@ -49,15 +85,28 @@ def record(seed, path):
     return result, frames
 
 
-def main(argv=None):
+def main(argv=None, detector=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--out", required=True, help="MP4 file to write")
+    parser.add_argument("--detect", action="store_true", help="draw the gates the detector finds")
     args = parser.parse_args(argv)
 
-    result, frames = record(args.seed, args.out)
+    hits = []
+    detect = None
+    if args.detect:
+        detector = detector or Detector()
+
+        def detect(image):
+            found = detector(image)
+            hits.append(bool(found))
+            return found
+
+    result, frames = record(args.seed, args.out, detect)
     print(f"seed {result.seed}: {result.reason}, {result.gates} gates in {result.time:.2f} s, "
           f"{frames} frames in {args.out}")
+    if args.detect:
+        print(f"gate found in {sum(hits)} of {frames} frames")
     sys.exit(result.reason != "finished")
 
 
