@@ -72,6 +72,14 @@ def test_pitching_down_by_the_tilt_levels_the_camera():
     assert depth[0] == pytest.approx(10.0)
 
 
+def test_rolling_right_turns_the_view_about_the_body_axis():
+    attitude = np.array([np.cos(0.15), np.sin(0.15), 0.0, 0.0])
+    points = START + np.array([[10.0, 0.0, 0.0], [10.0, 1.0, 0.0]])
+    pixels, _ = project(points, START, attitude)
+    assert pixels[0] == pytest.approx((320.0, 296.5), abs=0.1)
+    assert pixels[1] == pytest.approx((352.2, 285.9), abs=0.1)
+
+
 def test_point_behind_has_negative_depth():
     _, depth = project(np.array([[-10.0, 0.0, -2.0]]), START, LEVEL)
     assert depth[0] == pytest.approx(-10 * C)

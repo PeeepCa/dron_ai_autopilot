@@ -185,3 +185,17 @@ def test_100_seeds_keep_course_limits_and_clearance():
         events = [t.update(p0, p1) for p0, p1 in zip(path, path[1:])]
         assert [e for e in events if e] == ["pass"] * 10, seed
         assert t.finished, seed
+
+
+def test_30_gate_courses_keep_gates_clear_of_other_legs():
+    # Enough seeds that some come too close if nothing keeps them apart.
+    for seed in range(100):
+        course = random_course(seed, n_gates=30)
+        points = [course.start] + [g.center for g in course.gates]
+        assert len(points) == 31, seed
+        for j, (a, b) in enumerate(zip(points, points[1:])):
+            others = np.array([p for i, p in enumerate(points) if i and i not in (j, j + 1)])
+            t = np.clip((others - a) @ (b - a) / np.dot(b - a, b - a), 0, 1)
+            gaps = np.linalg.norm(others - a - t[:, None] * (b - a), axis=1)
+            # course.CLEARANCE, written out so that lowering it fails here.
+            assert gaps.min() >= 4.0 - 1e-9, seed
