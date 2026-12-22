@@ -5,7 +5,6 @@ from typing import NamedTuple
 
 HEADER = struct.Struct("<IHHIIQ")
 MAX_PAYLOAD = 1400
-MAX_PENDING = 8
 
 
 class Frame(NamedTuple):
@@ -52,8 +51,6 @@ class Reassembler:
         chunks = entry[2]
         chunks[chunk_id] = payload
         if len(chunks) < total:
-            if len(self._pending) > MAX_PENDING:
-                del self._pending[min(self._pending)]
             return None
         del self._pending[frame_id]
         jpeg = b"".join(chunks[i] for i in range(total))
