@@ -97,3 +97,11 @@ def test_command_line_flies_the_seeds_and_reports():
     )
     assert run.returncode == 0, run.stderr
     assert run.stdout.strip() == "finished 2/2"
+
+
+@pytest.mark.parametrize("seeds", ["0", "-2"])
+def test_seed_count_below_one_is_a_usage_error(seeds):
+    run = subprocess.run([sys.executable, "-m", "autopilot.race", "--seeds", seeds],
+                         cwd=ROOT, capture_output=True, text=True)
+    assert run.returncode == 2
+    assert "at least 1" in run.stderr

@@ -57,6 +57,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seeds", type=int, required=True, help="fly seeds 0 to N-1")
     seeds = parser.parse_args().seeds
+    if seeds < 1:
+        parser.error("--seeds must be at least 1")
 
     finished = 0
     with ProcessPoolExecutor(mp_context=multiprocessing.get_context("spawn")) as pool:
