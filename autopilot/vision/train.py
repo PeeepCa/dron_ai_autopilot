@@ -6,6 +6,7 @@ import math
 import os
 import sys
 import time
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -20,6 +21,7 @@ from autopilot.vision.scenes import scene
 
 LEARNING_RATE = 2e-3
 WARMUP = 100  # steps
+SAVE_MINUTES = 10
 
 
 class Scenes:
@@ -69,9 +71,13 @@ def loss(output, maps, mask):
 
 
 def export(net, path):
-    """ONNX opset 12 with a fixed input, as OpenCV reads it."""
+    """ONNX opset 12 with a fixed input, as OpenCV reads it; replaces `path` in one step."""
+    training = net.training
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
     example = torch.zeros(1, 3, *SIZE, device=next(net.parameters()).device)
-    torch.onnx.export(net.eval(), example, str(path), opset_version=12, dynamo=False)
+    torch.onnx.export(net.eval(), example, f"{path}.tmp", opset_version=12, dynamo=False)
+    os.replace(f"{path}.tmp", path)
+    net.train(training)
 
 
 def main(argv=None):
@@ -88,10 +94,12 @@ def main(argv=None):
     net = Net().to(device, memory_format=torch.channels_last)
     optimizer = torch.optim.AdamW(net.parameters(), LEARNING_RATE, weight_decay=1e-4)
 
+    export(net, args.out)
+
     losses, shown, start = [], 0, None
     for batch in loader(args.seed, args.batch, device):
         if start is None:
-            start = printed = time.monotonic()
+            start = printed = saved = time.monotonic()
         image, maps, mask = (part.to(device, non_blocking=True) for part in batch)
         done = min((time.monotonic() - start) / (60 * args.minutes), 1.0)
         rate = LEARNING_RATE * min(1.0, (len(losses) + 1) / WARMUP) * (1 + math.cos(math.pi * done)) / 2
@@ -111,12 +119,15 @@ def main(argv=None):
             shown, printed = len(losses), now
         if now - start >= 60 * args.minutes:
             break
+        if now - saved >= 60 * SAVE_MINUTES:
+            export(net, args.out)
+            saved = now
 
     span = max(1, min(20, len(losses) // 4))
     first, last = np.mean(losses[:span]), np.mean(losses[-span:])
     print(f"loss {first:.3f} -> {last:.3f}")
 
-    net.cpu()
+    net.cpu().eval()
     export(net, args.out)
     x = torch.rand(1, 3, *SIZE)
     with torch.no_grad():
