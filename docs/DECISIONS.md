@@ -32,3 +32,4 @@ One line per architecture decision, newest last, written by the architect on mai
 - D24 (2026-12-22): IMU data is noise-free in this batch | why: nothing here estimates state from it; noise belongs with state estimation | tasks: T4
 - D25 (2026-12-22): Linux only for now, with no Windows setup or checks, but no Linux-only code in autopilot/ | why: Josef has no Windows PC now; the 2026 official simulator needed one, so the move stays cheap | tasks: T1, T6, T9, T10, T13
 - D26 (2026-12-22): a flight video is saved from the drone's camera | why: Josef asked to see flights; races are headless | tasks: T12
+- D27 (2026-12-22): opencv-python-headless is capped below 4.12 | why: newer versions require numpy 2, which would break D2 | tasks: T1
