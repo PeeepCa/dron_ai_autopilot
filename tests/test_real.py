@@ -349,3 +349,29 @@ def test_a_corner_where_the_lens_model_has_no_inverse_is_not_used(tmp_path):
     assert visible.tolist() == [[True, True, True, False]]
     assert np.abs(corners[0, :3] - good).max() < 0.5
     assert np.isnan(centres[0]).all() or np.abs(centres[0] - (good[0] + good[2]) / 2).max() < 0.5
+
+
+def test_two_corners_marked_at_one_place_are_not_used(tmp_path):
+    from autopilot.vision import real
+
+    src = tmp_path / "src"
+    calibrations = src / "camera_calibration"
+    calibrations.mkdir(parents=True)
+    for name, (K, D) in (("a-trackRATM", TRACK), ("ap-ellipse-lemniscate", ELLIPSE)):
+        (calibrations / f"calib_{name}.json").write_text(json.dumps({"mtx": K, "dist": [D]}))
+    folder = src / "autonomous" / "flight-14a-trackRATM"
+    folder.mkdir(parents=True)
+    cv2.imwrite(str(folder / "03320_1704702020345941.jpg"), np.zeros((RAW[1], RAW[0], 3), np.uint8))
+    # The dataset's own line, then the same gate with its corners moved into our image.
+    rows = ("0 0.5640625 0.5005104166666666 0.6824999999999999 0.9989791666666666 "
+            "0.33187500000000003 0.018125 2 0.799328125 0.8634166666666666 2 "
+            "0.799328125 0.8634166666666666 2 0.3096875 0.8293750000000001 2\n"
+            "0 0.505 0.44 0.39 0.68 0.331875 0.1 2 0.7 0.6 2 0.7 0.6 2 0.3096875 0.78 2\n")
+    (folder / "03320_1704702020345941.txt").write_text(rows)
+
+    real.convert(src, tmp_path / "out")
+    _, corners, visible, centres = real.load(tmp_path / "out")[0]
+
+    assert not visible[:, [1, 2]].any()  # TR, BR
+    assert visible[1, [0, 3]].all()  # TL, BL; in the dataset's line they are outside our image
+    assert np.isnan(centres).all()
