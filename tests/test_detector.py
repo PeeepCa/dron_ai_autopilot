@@ -1,10 +1,14 @@
 import base64
+import subprocess
+import sys
 from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
+from autopilot import camera
 from autopilot.vision import detector
 from autopilot.vision.detector import Detector, decode, encode
 
@@ -101,6 +105,77 @@ def test_far_gate_centred_inside_a_near_one(near, far):
     # A 1.5 m opening seen with a focal length of 320 px.
     gates = [square((322.0, 181.0), 320 * 1.5 / d) for d in (near, far)]
     assert_gates(round_trip(gates), gates)
+
+
+def scored(maps, gates, rng):
+    """Raw channels with each corner's peak probability drawn from 0.90 to 0.99."""
+    out = raw(maps)
+    for gate in gates:
+        for k, (x, y) in enumerate((gate // 4).astype(int)):
+            p = rng.uniform(0.9, 0.99)
+            out[k, y, x] = np.log(p / (1 - p))
+    return out
+
+
+@pytest.mark.parametrize("near, far", [(5, 15), (10, 20), (5, 10), (8, 13)])
+def test_nested_gates_stay_unmixed_whatever_the_score_order(near, far):
+    gates = [square((322.0, 181.0), 320 * 1.5 / d) for d in (near, far)]
+    maps = encode(*labels(gates))[0]
+    rng = np.random.default_rng(0)
+    wrong = []
+    for trial in range(200):
+        found = decode(scored(maps, gates, rng))
+        right = all(any(np.abs(d.corners - gate).max() <= 0.1 for d in found) for gate in gates)
+        if len(found) != 2 or not right:
+            wrong.append(trial)
+    assert not wrong, f"{len(wrong)} of 200 score orders decoded wrongly"
+
+
+def side_view(rng):
+    """Corners and centre of a 1.5 m opening 3 to 10 m away, turned up to 57 degrees."""
+    opening = 1.5 * np.array([[0, -0.5, -0.5], [0, 0.5, -0.5], [0, 0.5, 0.5], [0, -0.5, 0.5]])
+    level = np.array([1.0, 0.0, 0.0, 0.0])
+    while True:
+        ray = np.array([1.0, rng.uniform(-0.8, 0.8), rng.uniform(-0.8, 0.3)])
+        centre = rng.uniform(3, 10) * ray / np.linalg.norm(ray)
+        yaw = np.arctan2(centre[1], centre[0]) + np.radians(rng.uniform(-57, 57))
+        points = np.vstack((centre + Rotation.from_euler("z", yaw).apply(opening), centre))
+        pixels, depth = camera.project(points, np.zeros(3), level)
+        inside = (pixels >= 0) & (pixels < [camera.WIDTH, camera.HEIGHT])
+        if (depth > 0).all() and inside.all():
+            return pixels[:4], pixels[4]
+
+
+def test_gates_seen_from_the_side_are_found():
+    rng = np.random.default_rng(0)
+    missed = []
+    for trial in range(500):
+        corners, centre = side_view(rng)
+        maps = encode(corners[None], np.ones((1, 4), bool), centre[None])[0]
+        found = decode(scored(maps, [corners], rng))
+        if len(found) != 1 or np.abs(found[0].corners - corners).max() > 0.1:
+            missed.append(trial)
+    assert not missed, f"{len(missed)} of 500 gates not found"
+
+
+def test_flat_output_decodes_quickly():
+    # Every cell is a peak here. A process of its own, so a slow decoder is cut off.
+    code = (
+        "import time, numpy as np\n"
+        "from autopilot.vision.detector import decode\n"
+        "raw = np.zeros((20, 96, 160), np.float32)\n"
+        "start = time.perf_counter()\n"
+        "decode(raw)\n"
+        "print(time.perf_counter() - start)\n"
+    )
+    try:
+        run = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, timeout=5, check=True,
+            cwd=Path(__file__).resolve().parents[1],
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("decode of an all-zero output did not finish within 5 s")
+    assert float(run.stdout) < 0.1
 
 
 def test_two_gates_side_by_side():
