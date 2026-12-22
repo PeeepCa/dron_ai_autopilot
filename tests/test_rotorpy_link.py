@@ -59,8 +59,11 @@ def test_level_hover_stays_put():
     np.testing.assert_allclose(obs.exact.velocity, 0, atol=0.02)
 
 
-def test_zero_thrust_falls_and_reads_no_specific_force():
-    obs = fly(link(), 60, thrust=0.0)
+@pytest.mark.parametrize("start_rate", [0.0, 1e-15])
+def test_zero_thrust_falls_and_reads_no_specific_force(start_rate):
+    sim = link()
+    sim.state["w"] = np.array([start_rate, 0.0, 0.0])
+    obs = fly(sim, 60, thrust=0.0)
     assert obs.exact.position[2] > START[2] + 0.8
     assert obs.exact.velocity[2] > 3.5
     np.testing.assert_allclose(obs.accel, 0, atol=0.5)
