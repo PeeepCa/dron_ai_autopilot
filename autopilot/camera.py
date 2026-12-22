@@ -49,14 +49,18 @@ def _clip(polygon):
     return np.array(kept)
 
 
+def bar_outlines(gate, position, attitude):
+    """Pixel polygons (N, 2) of the parts of the gate's four bars in front of the camera."""
+    corners = np.vstack((gate.corners(OUTER), gate.corners(OPENING)))
+    corners = _camera_frame(corners, position, attitude)
+    polygons = (_clip(corners[list(bar)]) for bar in _BARS)
+    return [_pixels(polygon) for polygon in polygons if len(polygon)]
+
+
 def draw(gates, position, attitude):
     """BGR image of the gates, nearer ones over farther ones."""
     image = np.full((HEIGHT, WIDTH, 3), BACKGROUND, np.uint8)
     for gate in sorted(gates, key=lambda g: -np.linalg.norm(g.center - position)):
-        corners = np.vstack((gate.corners(OUTER), gate.corners(OPENING)))
-        corners = _camera_frame(corners, position, attitude)
-        for bar in _BARS:
-            polygon = _clip(corners[list(bar)])
-            if len(polygon):
-                cv2.fillConvexPoly(image, np.round(_pixels(polygon)).astype(np.int32), GATE)
+        for polygon in bar_outlines(gate, position, attitude):
+            cv2.fillConvexPoly(image, np.round(polygon).astype(np.int32), GATE)
     return image
