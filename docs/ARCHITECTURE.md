@@ -24,7 +24,7 @@ check: stand-in -> MAVLink and JPEG/UDP -> client -> Observation -> controller -
 
 ## Constraints
 - Python 3.10+, managed with `uv`.
-- Runs on Linux (x86_64, Jetson) and Windows: no shell-only code in `autopilot/`.
+- Runs on Linux (x86_64, Jetson); no Linux-only code in `autopilot/`, so it can move to Windows later.
 - Interfaces use NED world and forward-right-down body axes.
 - Exact position is never used outside our simulator.
 - Git 2.5+ (worktrees).

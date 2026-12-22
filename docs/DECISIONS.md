@@ -30,3 +30,4 @@ One line per architecture decision, newest last, written by the architect on mai
 - D22 (2026-12-22): assumption: a gate frame or ground hit ends the race, flying around a gate does not | why: strictest simple rule; the official penalty is unknown | tasks: T3, T6
 - D23 (2026-12-22): assumption: the controller is given the gate map | why: gate detection is out of scope; whether the map is given in the race is unknown | tasks: T5
 - D24 (2026-12-22): IMU data is noise-free in this batch | why: nothing here estimates state from it; noise belongs with state estimation | tasks: T4
+- D25 (2026-12-22): Linux only for now, with no Windows setup or checks, but no Linux-only code in autopilot/ | why: Josef has no Windows PC now; the 2026 official simulator needed one, so the move stays cheap | tasks: T1, T6, T9, T10, T12
