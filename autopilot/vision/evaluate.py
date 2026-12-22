@@ -7,7 +7,7 @@ import time
 import cv2
 import numpy as np
 
-from autopilot.vision import scenes
+from autopilot.vision import real, scenes
 from autopilot.vision.detector import MODEL, Detector
 from autopilot.vision.pose import locate
 
@@ -36,15 +36,46 @@ def match(found, gates, complete):
         if sizes[g] >= SMALL:
             repeats.add(d)
 
-    false = 0
+    false, excused = 0, set()
     for d, detection in enumerate(found):
-        excused = d not in repeats and any(
-            (not whole or size < SMALL)
+        if d in used:
+            continue
+        near = () if d in repeats else (
+            g for g, (gate, whole, size) in enumerate(zip(gates, complete, sizes))
+            if g not in excused and (not whole or size < SMALL)
             and np.linalg.norm(detection.corners.mean(axis=0) - gate.mean(axis=0))
-            < max(8, 0.3 * size)
-            for gate, whole, size in zip(gates, complete, sizes))
-        false += d not in used and not excused
+            < max(8, 0.3 * size))
+        g = next(iter(near), None)
+        if g is None:
+            false += 1
+        else:
+            excused.add(g)
     return matches, false
+
+
+def report_real(detector, folder):
+    """Prints the figures on the real test flights; they have no limits."""
+    images = near = hits = false = 0
+    corner = []
+    for image, corners, visible, _ in real.load(folder, test=True):
+        images += 1
+        complete = visible.all(axis=1)
+        matches, wrong = match(detector(image), corners, complete)
+        false += wrong
+        for g, gate in enumerate(corners):
+            if g in matches and cv2.contourArea(np.float32(gate)) >= SMALL**2:
+                corner.extend(matches[g][1])
+            # The distance does not depend on the attitude, which the flights' labels lack.
+            pose = locate(gate, np.array((1.0, 0, 0, 0))) if complete[g] else None
+            if pose is not None and NEAR_RANGE[0] <= np.linalg.norm(pose[0]) <= NEAR_RANGE[1]:
+                near += 1
+                hits += g in matches
+    median, high = np.percentile(corner, (50, 90)) if corner else (np.inf, np.inf)
+    share = 100 * hits / near if near else 0.0
+    print(f"real: gates found at {NEAR_RANGE[0]} to {NEAR_RANGE[1]} m: {share:.1f} %")
+    print(f"real: median and 90th percentile corner error, px: {median:.2f} {high:.2f}")
+    print(f"real: false gates per 100 images: {100 * false / max(images, 1):.2f}")
+    print(f"real: {near} near gates in {images} images of the test flights")
 
 
 def main(argv=None, detector=None):
@@ -52,6 +83,7 @@ def main(argv=None, detector=None):
     parser.add_argument("--images", type=int, required=True)
     parser.add_argument("--model", default=MODEL, help="ONNX file")
     parser.add_argument("--start", type=int, default=0, help="first test seed")
+    parser.add_argument("--real", help="folder made by autopilot.vision.real")
     args = parser.parse_args(argv)
     detector = detector or Detector(args.model)
 
@@ -106,6 +138,8 @@ def main(argv=None, detector=None):
               f"{'ok' if holds else 'FAIL'}")
     print(f"{'median time per image':34}{1000 * np.median(times):8.1f} ms")
     print(f"{near} near gates in {args.images} images")
+    if args.real:
+        report_real(detector, args.real)
     return 0 if passed else 1
 
 

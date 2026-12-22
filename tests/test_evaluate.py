@@ -4,6 +4,7 @@ import subprocess
 import sys
 
 import numpy as np
+import pytest
 from test_detector import STUB
 
 from autopilot.vision import evaluate, scenes
@@ -119,6 +120,42 @@ def test_a_detection_on_a_partly_hidden_gate_is_not_false():
 
     assert run(Fake(add)) == 0
     assert added > 0.02 * IMAGES  # enough to fail if they counted as false
+
+
+def add_a_tiny_gate(monkeypatch):
+    """Puts into every test scene an 8 px gate, far away, with all corners visible."""
+    plain = evaluate.scenes.scene
+    center = np.array((20.0, 20.0))
+    corners = center + [(-4, -4), (4, -4), (4, 4), (-4, 4)]
+    tiny = scenes.Label(corners, np.ones(4, bool), center, np.array((60.0, 0, 0)), 0.0)
+
+    def with_tiny(seed, test=False):
+        made = plain(seed, test=test)
+        return scenes.Scene(made.image, made.attitude, made.labels + (tiny,), made.style)
+
+    monkeypatch.setattr(evaluate.scenes, "scene", with_tiny)
+    scene.cache_clear()
+
+
+@pytest.mark.parametrize("kind", ("partly visible", "tiny"))
+def test_only_one_detection_per_partly_visible_or_tiny_gate_is_excused(kind, monkeypatch, request):
+    if kind == "tiny":
+        request.addfinalizer(scene.cache_clear)
+        add_a_tiny_gate(monkeypatch)
+
+    def extras(copies):
+        def add(number, labels, found):
+            if kind == "tiny":
+                spots = [labels[-1].corners]
+            else:
+                spots = [l.center + 1.6 * (l.corners - l.corners.mean(axis=0))
+                         for l in labels if 0 < l.visible.sum() < 4]
+            return found + [Detection(c.copy(), 0.5) for c in spots for _ in range(copies)]
+
+        return add
+
+    assert run(Fake(extras(1))) == 0
+    assert run(Fake(extras(3))) == 1
 
 
 def test_gates_without_a_pose_count_against_the_figures(monkeypatch):
