@@ -38,6 +38,11 @@ def project(points, position, attitude):
     return _pixels(points), points[:, 2]
 
 
+def ned_offsets(points, attitude):
+    """NED offsets (N, 3) from the drone of camera-frame points (right, down, forward)."""
+    return Rotation.from_quat(np.roll(attitude, -1)).apply(points @ _CAMERA)
+
+
 def _clip(polygon):
     """The part of a camera-frame polygon in front of the near plane."""
     kept = []
