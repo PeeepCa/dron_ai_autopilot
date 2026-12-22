@@ -44,6 +44,38 @@ def test_exact_corners_give_the_exact_pose():
         assert angle_between(yaw, gate.yaw) < np.radians(0.5)
 
 
+def test_exact_corners_seen_squarely_give_the_exact_pose():
+    wrong = []
+    for heading in (-2.5, -1.3, 0.0, 0.8, 2.9):
+        # Pitched down by the camera tilt, so the camera looks level at the gate.
+        attitude = quaternion(heading, np.radians(-20), 0.0)
+        forward = np.array((np.cos(heading), np.sin(heading), 0.0))
+        right = np.array((-np.sin(heading), np.cos(heading), 0.0))
+        for distance in (3, 4, 5, 6, 7, 8.5, 10):
+            for side in (-1, 0, 1):
+                gate = Gate(distance * forward + side * right, heading)
+                pixels, _ = project(gate.corners(OPENING), ORIGIN, attitude)
+                try:
+                    offset, yaw = locate(pixels, attitude)
+                except np.linalg.LinAlgError:
+                    wrong.append((heading, distance, side, "LinAlgError"))
+                    continue
+                off = np.linalg.norm(offset - gate.center)
+                turned = np.degrees(angle_between(yaw, gate.yaw))
+                if not (off < 0.01 and turned < 0.5):
+                    wrong.append((heading, distance, side, f"{off:.2f} m, {turned:.1f} deg"))
+    assert not wrong, f"{len(wrong)} of 105 views wrong:\n" + "\n".join(map(str, wrong))
+
+
+@pytest.mark.parametrize("corners", [
+    [(320, 180)] * 4,
+    [(100, 180), (200, 180), (300, 180), (400, 180)],
+    [(np.nan, np.nan), (400, 100), (400, 260), (240, 260)],
+], ids=["identical", "collinear", "nan"])
+def test_corners_without_a_finite_pose_give_none(corners):
+    assert locate(np.array(corners, float), quaternion(0.0, 0.0, 0.0)) is None
+
+
 def test_pose_from_corners_with_a_median_error_of_one_pixel():
     noise = np.random.default_rng(2)
     # The length of a 2D normal error has median sigma * sqrt(2 ln 2).
