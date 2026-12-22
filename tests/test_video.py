@@ -12,6 +12,10 @@ TOP_LEFT = np.s_[:120, :320]
 _SQUARE = np.array([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
 # Two made-up detections in the lower half, away from the overlay text.
 FAKE = (Detection((400, 230) + 100 * _SQUARE, 0.73), Detection((80, 230) + 80 * _SQUARE, 0.55))
+# Six neighbouring gates, the right ones almost at the image's edge: (left, top, size, score).
+CROWD = tuple(Detection((left, top) + size * _SQUARE, score) for left, top, size, score in (
+    (360, 180, 60, 0.91), (430, 190, 60, 0.82), (500, 180, 60, 0.73),
+    (570, 185, 66, 0.64), (505, 260, 70, 0.55), (580, 270, 58, 0.46)))
 
 
 def read(path):
@@ -170,6 +174,75 @@ def test_detect_draws_what_is_found_and_counts_the_frames_with_a_gate(
         assert f"{distance:.1f} m" in first
         assert f"{found.score:.2f}" in first
     assert "gate found in 6 of 16 frames" in capsys.readouterr().out
+
+def outline_points(found):
+    """Pixels (N, 2) along the four sides of a fake detection."""
+    ends = np.roll(found.corners, -1, axis=0)
+    return np.concatenate([np.linspace(a, b, 100) for a, b in zip(found.corners, ends)]).astype(int)
+
+
+def test_each_detection_of_a_frame_has_its_own_colour_and_a_label_of_its_own(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(race, "TIME_LIMIT", 0.02)
+    plains, frames, calls = [], [], []
+    put_text = cv2.putText
+
+    class Writer:
+        """Keeps the frames as drawn, without a codec's smearing."""
+
+        def __init__(self, *args):
+            pass
+
+        def isOpened(self):
+            return True
+
+        def write(self, image):
+            frames.append(image.copy())
+
+        def release(self):
+            pass
+
+    def spy(image, text, origin, font, scale, color, thickness=1, *args):
+        calls.append((len(plains), text, origin, font, scale, thickness))
+        return put_text(image, text, origin, font, scale, color, thickness, *args)
+
+    def detector(image):
+        plains.append(image.copy())
+        return list(CROWD)
+
+    monkeypatch.setattr(cv2, "VideoWriter", Writer)
+    monkeypatch.setattr(cv2, "putText", spy)
+    video.record(0, tmp_path / "crowd.mp4", detector)
+    image, plain = frames[0], plains[0]
+
+    colors, boxes = [], []
+    outlines = np.zeros(image.shape[:2], np.uint8)
+    for found in CROWD:
+        u, v = outline_points(found).T
+        colors.append(np.median(image[v, u], axis=0))
+        outlines[v, u] = 255
+        # The top drawing of the label: (left, top, right, baseline).
+        text, (x, y), font, scale, thickness = [
+            call[1:] for call in calls if call[0] == 1 and f"{found.score:.2f}" in call[1]][-1]
+        width, height = cv2.getTextSize(text, font, scale, thickness)[0]
+        boxes.append((x, y - height, x + width, y))
+
+    for i, first in enumerate(colors):
+        for second in colors[i + 1:]:
+            assert np.linalg.norm(first - second) >= 100, "two detections look alike"
+
+    for i, (left, top, right, bottom) in enumerate(boxes):
+        assert left >= 0 and top >= 0 and right <= camera.WIDTH and bottom <= camera.HEIGHT
+        for other in boxes[i + 1:]:
+            assert (right <= other[0] or other[2] <= left
+                    or bottom <= other[1] or other[3] <= top), "two labels overlap"
+
+    # Inside each label, apart from any outline that crosses it, its gate's colour dominates.
+    drawn = (cv2.dilate(outlines, np.ones((11, 11), np.uint8)) == 0) & (image != plain).any(axis=2)
+    for i, (left, top, right, bottom) in enumerate(boxes):
+        pixels = image[top:bottom + 1, left:right + 1][drawn[top:bottom + 1, left:right + 1]]
+        counts = [(np.linalg.norm(pixels - color, axis=1) < 50).sum() for color in colors]
+        assert counts[i] >= 15 and counts[i] == max(counts), "label not in its outline's colour"
 
 
 def test_committed_model_finds_a_near_gate_in_a_frame_of_seed_0():
