@@ -48,6 +48,10 @@ def _gate(row, size, K, distortion):
     raw = np.where(known[:, None], marks[:, :2], box) * size
     stop = (cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 50, 1e-9)
     corners = cv2.undistortPointsIter(raw[:, None], K, distortion, None, _OURS, stop)[:, 0]
+    # Far out the lens model has no inverse, and the place found does not project back.
+    rays = cv2.convertPointsToHomogeneous(corners)[:, 0] @ np.linalg.inv(_OURS).T
+    back = cv2.projectPoints(rays, np.zeros(3), np.zeros(3), K, distortion)[0][:, 0]
+    known &= np.linalg.norm(back - raw, axis=1) <= 1
     centre = np.full(2, np.nan)
     if known.all():
         # Where the diagonals cross.
