@@ -1,105 +1,89 @@
-# claude-factory-template
+# Drone autopilot
 
-A starting point for building software with Claude Code in a repeatable loop. Work is cut into small tasks, each task has a command that passes or fails, each task is built in its own git worktree, and a task only reaches `main` when its command passes.
+An autopilot for a racing drone. The goal is the AI Grand Prix drone race. The same autopilot code is used in two places:
 
-It is plain files and bash. There is no framework and nothing to install beyond git and Claude Code.
+- **Our simulator:** it uses RotorPy physics and flies random courses with 10 gates.
+- **A stand-in:** our own program that imitates the UDP interface (MAVLink and camera packets) of the official simulator. It is not the official simulator.
 
-## What you get
+## Present limits
 
-- **Rules** (`CLAUDE.md`): plan before non-trivial changes, state assumptions, surgical edits, minimum code, failing test before any bug fix.
-- **Task list** (`docs/TASKS.md`): atomic tasks, each with the files it touches and a verify command.
-- **Worktree scripts** (`scripts/`): one task = one worktree = one branch, merged only if verify passes.
-- **Agents** (`.claude/agents/`): researcher, architect, tester, implementer, qa, documenter, reviewer and deployer. The researcher, qa, reviewer and deployer cannot edit.
-- **Skills** (`.claude/skills/`): `triage`, `spec-writer`, `plan-tasks`, `bugfix-repro`.
-- **Decisions and terms** (`docs/DECISIONS.md`, `docs/GLOSSARY.md`): the architect logs each decision and project term.
-- **Driver** (`docs/PROGRAM.md`): the loop an agent follows to work through the task list unattended.
-- **Attempt log** (`attempts.tsv`, gitignored): every pass, fail and drop.
+Please read these first.
 
-## Requirements
+- The autopilot flies through gates only in our simulator. There it gets the **exact position** of the drone and the **map of the gates**.
+- With the stand-in it gets no position. It **only holds the drone level**. The stand-in check tests the connection, timing and message format, not flying.
+- There is **no gate vision and no state estimation** yet. The camera picture is not used for flying. There is no learned controller.
+- Camera pictures are plain drawings of gates. IMU data has no noise.
+- Some drone and course values are our own guesses (see [docs/DECISIONS.md](docs/DECISIONS.md)).
+- It is not tested with the official simulator or with real hardware.
+- **Windows is not set up and not tested.**
 
-- bash and git 2.5 or newer
-- git `user.name` and `user.email` set (`wt-done.sh` makes a merge commit)
-- Claude Code
+## Setup on Linux
 
-## How to use
-
-### 1. Start a project
-
-On GitHub press **Use this template**, then clone your new repo. The template must be marked as a template repository in its settings for that button to appear.
-
-`docs/ARCHITECTURE.md` and `docs/TASKS.md` describe the template itself. Replace them with your project's:
-
-- `docs/ARCHITECTURE.md`: layout, components, data flow, constraints. Keep it under 250 words (`bash scripts/check.sh` enforces this).
-- `docs/TASKS.md`: your tasks, in the format below.
-- `CLAUDE.md`: keep the directives. Under **Project Constraints** keep the template's process lines and add yours. The constraints in `CLAUDE.md` and `docs/ARCHITECTURE.md` must stay identical.
-
-For an existing codebase, copy `scripts/`, `.claude/` and `docs/PROGRAM.md` into it, add `attempts.tsv` to its `.gitignore`, and derive the three anchor files from the code.
-
-### 2. Write a spec, then a plan
-
-Ask Claude to use the `spec-writer` skill on your idea. It writes `specs/<slug>.md` with a goal, constraints, acceptance checks (each an exact command) and what is out of scope. Approve it.
-
-Then use `plan-tasks`. It appends tasks to `docs/TASKS.md`, one line each:
+You need git and [uv](https://docs.astral.sh/uv/). Python must be 3.10 or newer. In the project folder:
 
 ```
-- [ ] T3: <atomic task> | files: <every file it touches> | verify: `<exact command>` -> <expected result>
+uv sync --extra dev
 ```
 
-Rules for tasks: a task without a pass/fail command is not a task; the skeleton and test harness come first; tasks whose `files:` lists overlap run in sequence, disjoint ones may run in parallel.
+## Setup on the Jetson
 
-### 3. Run the loop
+**These steps are not yet tested on a real Jetson.**
 
-Tell Claude: **"Follow docs/PROGRAM.md."** It picks the next unticked task, plans, builds it in a worktree, has the reviewer check the diff, merges through verify, ticks the task and repeats. It stops when nothing is left or after 3 drops in a row, and reports `attempts.tsv`.
-
-### 4. Or run the steps yourself
-
-Run these from the main checkout, on `main`, with a clean working tree:
+The Jetson needs NVIDIA's own build of torch (PyTorch). The Python version must match the NVIDIA wheel. For JetPack 6 this is Python 3.10. Follow [NVIDIA's install page](https://docs.nvidia.com/deeplearning/frameworks/install-pytorch-jetson-platform/index.html) to choose the wheel for your JetPack. That page asks for numpy 1.26.1, and newer PyTorch versions also need the `cusparselt` library.
 
 ```
-bash scripts/wt-new.sh T3     # creates ../wt/T3 on branch task/T3
-# ...work inside ../wt/T3 and commit when the task's verify command passes...
-bash scripts/wt-done.sh T3    # runs verify in the worktree, merges only on pass, removes the worktree
-bash scripts/wt-drop.sh T3    # or: throw the attempt away (worktree and branch, unmerged)
+uv venv --python 3.10
+uv sync --extra dev
+uv pip install numpy==1.26.1 <NVIDIA torch wheel for your JetPack>
+uv pip install --no-deps torchdiffeq roma
 ```
 
-After `wt-done.sh` or `wt-drop.sh` the worktree directory is gone. If your shell was inside it, `cd` back to the main checkout before the next command.
-
-Then tick the task (`- [x]`) in `docs/TASKS.md` on `main` and commit. Only `main` edits that file, so parallel branches never conflict on it.
-
-Fixing a bug: use the `bugfix-repro` skill. It requires a failing test first, then the smallest fix.
-
-## Layout
+After this, **always use `uv run --no-sync`**. A plain `uv run` or `uv sync` can replace the packages you installed with the versions in `uv.lock`. For example:
 
 ```
-CLAUDE.md              agent rules + constraints
-docs/ARCHITECTURE.md   system picture (<250 words)
-docs/TASKS.md          atomic tasks, each with files + verify command
-docs/PROGRAM.md        loop an agent runs unattended
-docs/DECISIONS.md      architecture decision log
-docs/GLOSSARY.md       project terms
-.claude/agents/        researcher, architect, tester, implementer, qa, documenter, reviewer, deployer
-.claude/skills/        triage, spec-writer, plan-tasks, bugfix-repro
-scripts/check.sh       template self-check
-scripts/wt-new.sh      create worktree + branch for a task
-scripts/wt-done.sh     verify, merge, remove worktree
-scripts/wt-drop.sh     discard a failed task worktree
-scripts/test-wt.sh     offline tests for the worktree scripts
+uv run --no-sync python -m autopilot.race --seeds 3
+uv run --no-sync pytest -q
+uv run --no-sync python scripts/bench_rotorpy.py --drones 1024 --steps 200
 ```
 
-## Checking the template itself
+## Commands
+
+These commands are for Linux. On the Jetson, replace `uv run` (and `--extra ...`) with `uv run --no-sync`.
+
+| Task | Command |
+|---|---|
+| Race | `uv run python -m autopilot.race --seeds 3` |
+| Video | `uv run python -m autopilot.video --seed 0 --out /tmp/flight.mp4` |
+| Check | `uv run python -m autopilot.dcl.check --seconds 60` |
+| Stand-in | `uv run python -m autopilot.dcl.standin --seconds 5 --seed 0` |
+| Benchmark | `uv run --extra batched python scripts/bench_rotorpy.py --drones 1024 --steps 200` |
+| Tests | `uv run --extra dev pytest -q` |
+
+- **Race** flies seeds 0 to N-1. A seed fixes the course and small changes of mass, thrust and drag. A race fails if the drone hits a gate or the ground, or after 8 minutes of simulated time. It prints each failed seed and then `finished X/N`. The full acceptance run uses `--seeds 100` and takes much longer.
+- **Video** flies one race and saves the drone's camera view (640x360, 30 fps).
+- **Check** starts the stand-in and the client together. It fails if camera frames are lost, too few frames arrive, or the command or heartbeat rate is wrong.
+- **Stand-in** runs alone and sends data to `127.0.0.1` (MAVLink to port 14550, camera to port 5600). At the end it prints one line of JSON. With no client, the command count is 0. Use `--help` to see how to change the host and ports.
+- **Benchmark** measures how fast many simulated drones run at once. It uses the GPU (CUDA) if there is one, else the CPU. The first run downloads torch, which is large.
+
+## How work is done
+
+We build with a "factory": work is cut into small tasks in [docs/TASKS.md](docs/TASKS.md). Each task has a list of files and a command that passes or fails. Each task is built in its own git worktree and is merged only if its command passes. To let Claude Code do the tasks, tell it: "Follow docs/PROGRAM.md." The full loop is in [docs/PROGRAM.md](docs/PROGRAM.md).
+
+The scripts can also be run by hand, from a clean `main` (git `user.name` and `user.email` must be set):
 
 ```
-bash scripts/check.sh                       # architecture under 250 words, every task has files: and verify:
-bash scripts/test-wt.sh new|done|drop|log   # worktree scripts, in a throwaway repo
+bash scripts/wt-new.sh T<n>    # create ../wt/T<n> on branch task/T<n>
+bash scripts/wt-done.sh T<n>   # run the task's command; merge only if it passes
+bash scripts/wt-drop.sh T<n>   # or: delete the worktree and branch without merging
+bash scripts/check.sh          # check the size of the architecture file and the task lines
+bash scripts/test-wt.sh new    # test the worktree scripts (also: done, drop, log)
 ```
 
-## Limits
+After `wt-done.sh`, tick the task in `docs/TASKS.md` on `main` and commit.
 
-- Verify commands must run where the agent runs. Hardware-in-the-loop checks (a board on a bench, a drone) need their own gate, such as a simulator or a manual task marked as such.
-- `wt-done.sh` finds a task by the line starting `- [ ] T<n>:` in `docs/TASKS.md`. Other task formats need that line added.
-- No time budget per task yet.
-- The attempt log is local to each checkout; it is not committed.
+## More documents
 
-## Background
-
-The rules and the loop borrow from Andrej Karpathy's coding-agent guidelines ([andrej-karpathy-skills](https://github.com/multica-ai/andrej-karpathy-skills)) and from the program.md and keep-only-what-passes loop in [autoresearch](https://github.com/karpathy/autoresearch).
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): parts of the program and data flow
+- [docs/GLOSSARY.md](docs/GLOSSARY.md): meaning of project words
+- [specs/foundation.md](specs/foundation.md): what this first batch must do
+- [DISCLOSURE.md](DISCLOSURE.md): AI tools and open-source software used
