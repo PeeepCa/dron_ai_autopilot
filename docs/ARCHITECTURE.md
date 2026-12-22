@@ -2,25 +2,29 @@
 
 ## Directory layout
 ```
-autopilot/types.py       Observation, Command, Autopilot contract
-autopilot/course.py      random gate courses, pass/hit checks
-autopilot/sim/           RotorPy link: axes, IMU, randomisation
+autopilot/types.py       Observation, Command, Autopilot
+autopilot/course.py      random courses, pass/hit checks
+autopilot/sim/           RotorPy link: axes, IMU
 autopilot/controller.py  exact-state controller
-autopilot/race.py        races by seed; video.py saves one
-autopilot/camera.py      projection, plain gate images
-autopilot/dcl/           vision packets, stand-in, client, check
-scripts/                 factory scripts, RotorPy benchmark
+autopilot/race.py        races by seed; video.py films
+autopilot/camera.py      projection, gate images
+autopilot/vision/        scenes, training, detector, pose, evaluation
+autopilot/dcl/           official UDP interface: stand-in, client, check
+models/                  trained detector
+scripts/                 factory, benchmark
 ```
 
 ## Core components
 - Autopilot: `step(Observation) -> Command`; same code in both paths.
-- Controller: conventional; without exact state it only holds level.
-- Stand-in: RotorPy in real time behind the official UDP interface.
+- Controller: conventional; level without exact state.
+- Detector: ONNX run by OpenCV; not flying yet.
 
 ## Data flow
-race: course -> RotorPy link -> Observation with exact state -> controller -> Command -> link
+race: RotorPy link -> Observation with exact state -> controller -> Command -> link
 
-check: stand-in -> MAVLink and JPEG/UDP -> client -> Observation -> controller -> Command -> MAVLink
+check: stand-in (real-time RotorPy) and client replace the link; no exact state
+
+vision: frame -> detector -> corners + attitude -> pose
 
 ## Constraints
 - Python 3.10+, managed with `uv`.

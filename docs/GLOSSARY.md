@@ -21,3 +21,12 @@ One line per project term, so agents and humans use the same words:
 - gate hit: the drone's sphere touches the frame of any gate
 - seed: the number that fixes a course and its mass, thrust and drag factors
 - lost frame: a camera frame with a missing chunk, or skipped in frame_id after the first frame
+- inner corners: the four corners of a gate's 1.5 m opening, named as seen from the camera
+- scene: one generated image with its attitude and exact gate labels
+- background style: a way of drawing a scene's background; test styles never appear in training
+- detector: the network and decoding that turn one image into detections
+- detection: four inner corners in pixels and a score from 0 to 1
+- pose: a gate's centre relative to the drone in NED and its vision yaw
+- vision yaw: the heading flown through a gate away from the camera; may be opposite to the course's gate yaw
+- found gate: a gate matched to one detection by the evaluation rules in D34
+- false gate: a detection that matches no gate, by the same rules
