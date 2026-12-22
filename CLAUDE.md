@@ -10,6 +10,8 @@
 - A task is done only when its verify command passes. Then tick it in docs/TASKS.md.
 - To work through the task list, follow docs/PROGRAM.md. It starts the agents in .claude/agents/; this file asks you to use them.
 
+Run: `uv run python -m autopilot.race --seeds 3`
+
 ## Project Constraints
 - Python 3.10+, managed with `uv`.
 - Runs on Linux (x86_64, Jetson); no Linux-only code in `autopilot/`, so it can move to Windows later.
