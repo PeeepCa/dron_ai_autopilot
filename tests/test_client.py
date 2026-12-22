@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
+from autopilot.course import random_course
 from autopilot.dcl.check import verdict
 from autopilot.dcl.client import Client
 from autopilot.types import Command
@@ -124,6 +125,7 @@ def test_attitude_follows_the_commanded_roll(flight):
     seen, _, _ = flight
     np.testing.assert_allclose(np.abs(seen[0].attitude[1:3]), [0, 0], atol=0.01)
     first, last = (Rotation.from_quat(np.roll(o.attitude, -1)) for o in (seen[0], seen[-1]))
+    assert first.as_euler("ZYX")[0] == pytest.approx(random_course(0).start_yaw, abs=0.05)
     x, y, z, w = (first.inv() * last).as_quat()
     assert np.linalg.norm([w, x, y, z]) == pytest.approx(1)
     # about 0.3 rad to the right: positive x for positive w
