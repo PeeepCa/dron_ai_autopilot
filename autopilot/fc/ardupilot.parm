@@ -1,0 +1,47 @@
+# Our settings for ArduPilot Copter-4.7.3 on the simulated drone.
+# A comment gives the reason for the lines below it. Keep lines under 90 characters.
+
+# A quad; no frame is set by default. The default layout (X) fits.
+FRAME_CLASS 1
+
+# The thrust we send is used as thrust, not as a climb rate.
+GUID_OPTIONS 8
+
+# Simulated motors: thrust goes with the square of rotor speed over the whole
+# range, and the drone hovers at a quarter of full thrust.
+MOT_THST_EXPO 1.0
+MOT_SPIN_MIN 0.05
+MOT_SPIN_ARM 0.03
+MOT_SPIN_MAX 1.0
+MOT_THST_HOVER 0.25
+# Spool up in half the usual time.
+MOT_SPOOL_TIME 0.25
+
+# There is no RC receiver.
+FS_THR_ENABLE 0
+
+# When our commands stop: level after 0.5 s, land after 2 s without our heartbeat.
+GUID_TIMEOUT 0.5
+FS_GCS_ENABLE 5
+FS_GCS_TIMEOUT 2
+
+# Less delay: the simulated sensors have no motor vibration to filter out.
+INS_GYRO_FILTER 100
+INS_ACCEL_FILTER 100
+ATC_RAT_RLL_FLTT 0
+ATC_RAT_PIT_FLTT 0
+ATC_RAT_YAW_FLTT 0
+ATC_RAT_RLL_FLTD 50
+ATC_RAT_PIT_FLTD 50
+ATC_RAT_YAW_FLTE 0
+
+# The standard limits on turning acceleration and command smoothing made the
+# drone too slow to turn: in the trial it hit the second gate. 0 is no limit.
+ATC_ACC_R_MAX 0
+ATC_ACC_P_MAX 0
+ATC_ACC_Y_MAX 0
+ATC_INPUT_TC 0.05
+
+# Simulation only, never on a real board: skip the inertial sensor arming check (16),
+# which refuses our 400 Hz simulated sensors. All other checks stay on.
+ARMING_SKIPCHK 16
