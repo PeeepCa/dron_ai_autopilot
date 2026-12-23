@@ -111,6 +111,13 @@ def test_seed_count_below_one_is_a_usage_error(seeds):
     assert "at least 1" in run.stderr
 
 
+def test_a_negative_start_is_a_usage_error():
+    run = subprocess.run([sys.executable, "-m", "autopilot.race", "--seeds", "1", "--start", "-1"],
+                         cwd=ROOT, capture_output=True, text=True)
+    assert run.returncode == 2
+    assert "at least 0" in run.stderr
+
+
 # Flights by vision, with a fake pilot: the real one is too slow to fly here.
 
 SPIKE = np.array([3.0, 0.0, 0.0])
