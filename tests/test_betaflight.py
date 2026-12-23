@@ -1,5 +1,7 @@
 import os
 import signal
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -207,3 +209,15 @@ def test_dead_program_raises():
             while time.monotonic() < end:
                 fc.step()
     assert not running()
+
+
+@pytest.mark.parametrize("value", ["fc", ""], ids=["relative", "empty"])
+def test_fc_dir_from_another_folder(value, tmp_path):
+    repo = Path(__file__).resolve().parents[1]
+    folder = tmp_path / value if value else repo.parent / "fc"
+    code = "from autopilot.fc.betaflight import PROGRAM; print(PROGRAM)"
+    env = {**os.environ, "FC_DIR": value, "PYTHONPATH": str(repo)}
+    printed = subprocess.check_output(
+        [sys.executable, "-c", code], cwd=tmp_path, env=env, text=True
+    )
+    assert Path(printed.strip()) == folder / "betaflight/obj/main/betaflight_SITL.elf"

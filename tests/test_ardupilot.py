@@ -2,6 +2,8 @@
 
 import os
 import signal
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -183,3 +185,15 @@ def test_a_lost_program_raises_and_is_cleaned_up(fault):
     finally:
         for left in programs():
             os.kill(left, signal.SIGKILL)
+
+
+@pytest.mark.parametrize("value", ["fc", ""], ids=["relative", "empty"])
+def test_fc_dir_from_another_folder(value, tmp_path):
+    repo = Path(__file__).resolve().parents[1]
+    folder = tmp_path / value if value else repo.parent / "fc"
+    code = "from autopilot.fc.ardupilot import PROGRAM; print(PROGRAM)"
+    env = {**os.environ, "FC_DIR": value, "PYTHONPATH": str(repo)}
+    printed = subprocess.check_output(
+        [sys.executable, "-c", code], cwd=tmp_path, env=env, text=True
+    )
+    assert Path(printed.strip()) == folder / "ardupilot/build/sitl/bin/arducopter"
