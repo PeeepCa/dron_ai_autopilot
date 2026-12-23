@@ -1,4 +1,5 @@
 import hashlib
+import platform
 import time
 
 import cv2
@@ -158,6 +159,7 @@ def test_an_image_takes_under_15_ms():
     assert min(times) < 0.015
 
 
+@pytest.mark.skipif(platform.machine() != "x86_64", reason="hashes made on x86_64")
 @pytest.mark.parametrize("seed, test, style, digest", [
     (0, False, "flat",
      "64e41e21c453f040f15896cc43fb7975a93e0d7049ec0d7ea0ce637f2d921c7f"),
