@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from autopilot.camera import F, HEIGHT, WIDTH, bar_outlines, ned_offsets
+from autopilot.camera import F, HEIGHT, WIDTH, bar_outlines, ned_offsets, project
 from autopilot.vision.scenes import COLORS, TEST_STYLES, background, camera_effects
 
 _SHADES = (1.0, 0.8, 0.9, 0.7)
@@ -21,10 +21,26 @@ def _body_rays():
     return body.reshape(rays.shape).astype(np.float32)
 
 
-class Scenery:
-    """Background and gate colour fixed by the seed."""
+def _motion_blur(image, shift):
+    """The image smeared along a straight line of `shift` pixels."""
+    n = int(np.abs(shift).max() / 2) + 1
+    points = n + np.linspace(-0.5, 0.5, 64)[:, None] * shift
+    low = points.astype(int)
+    part = points - low
+    line = np.zeros((2 * n + 1, 2 * n + 1), np.float32)
+    # Each point is shared between the four pixels around it.
+    for x, y in ((0, 0), (1, 0), (0, 1), (1, 1)):
+        np.add.at(line, (low[:, 1] + y, low[:, 0] + x),
+                  np.abs((1 - x - part[:, 0]) * (1 - y - part[:, 1])))
+    return cv2.filter2D(image, -1, line / len(points))
 
-    def __init__(self, seed):
+
+class Scenery:
+    """Background and gate colour fixed by the seed; exposure in s."""
+
+    def __init__(self, seed, exposure=0.0):
+        self._exposure = exposure
+        self._last = None
         # A stream of its own: default_rng(seed) is the one that lays out the course.
         self._rng = np.random.default_rng([seed, 3])
         self._pattern = background(self._rng, TEST_STYLES[self._rng.integers(len(TEST_STYLES))])
@@ -45,4 +61,10 @@ class Scenery:
             for polygon, shade in zip(bar_outlines(gate, position, attitude), _SHADES):
                 points = np.round(polygon * 16).astype(np.int32)
                 cv2.fillConvexPoly(image, points, (self._color * shade).tolist(), cv2.LINE_AA, 4)
+        if self._exposure and self._last is not None:
+            ahead = ned_offsets(np.array([[0.0, 0.0, 1.0]]), attitude)
+            was = project(ahead, np.zeros(3), self._last)[0][0]
+            # Images come 30 times per second.
+            image = _motion_blur(image, ((WIDTH / 2, HEIGHT / 2) - was) * 30 * self._exposure)
+        self._last = np.array(attitude)
         return camera_effects(self._rng, image)
