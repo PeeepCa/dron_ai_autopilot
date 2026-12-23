@@ -30,3 +30,9 @@ One line per project term, so agents and humans use the same words:
 - vision yaw: the heading flown through a gate away from the camera; may be opposite to the course's gate yaw
 - found gate: a gate matched to one detection by the evaluation rules in D34
 - false gate: a detection that matches no gate, by the same rules
+- vision pilot: the autopilot that flies on images, motion sensors and attitude only
+- estimate: the vision pilot's own idea of its position, velocity and the gates, in a frame that starts at zero at the start
+- sighting: one gate seen in one image, as an offset from the drone and a yaw
+- partial gate: a gate with only 2 or 3 inner corners found
+- known gate: a gate the estimate remembers
+- scenery: the generated camera images of a race flown by vision
