@@ -1,7 +1,8 @@
-"""One race filmed from the drone: `python -m autopilot.video --seed N --out FILE.mp4 [--detect]`."""
+"""One race filmed from the drone: `python -m autopilot.video --seed N --out FILE.mp4 [--detect | --vision]`."""
 
 import argparse
 import sys
+from collections import deque
 
 import cv2
 import numpy as np
@@ -16,6 +17,8 @@ STEPS_PER_FRAME = 4  # of the 120 Hz physics
 # One per detection of a frame: green, magenta, cyan, white, yellow, light blue.
 COLORS = ((0, 255, 0), (255, 0, 255), (255, 255, 0), (255, 255, 255), (0, 255, 255), (255, 160, 90))
 TEXT_RIGHT, TEXT_BOTTOM = 200, 96  # the area of the text at the top left
+VISION_TEXT_AREA = (260, 124)  # its (right, bottom) with the position error
+PARTIAL_COLOR = (0, 140, 255)  # orange
 
 
 def _overlay(image, lines):
@@ -27,7 +30,7 @@ def _overlay(image, lines):
                         cv2.LINE_AA)
 
 
-def _mark(image, detections, attitude):
+def _mark(image, detections, attitude, text_area=(TEXT_RIGHT, TEXT_BOTTOM)):
     """Outline and corners of each found gate, with its distance and score beside it."""
     labels = []  # (x, y, width) of those already written
     for i, found in enumerate(detections):
@@ -46,8 +49,8 @@ def _mark(image, detections, attitude):
         x = right + 8 if right + 8 + width <= camera.WIDTH else left - 8 - width
         x = min(max(x, 2), camera.WIDTH - width - 2)
         y = min(max(top + height, height + 2), camera.HEIGHT - 6)
-        if x < TEXT_RIGHT and y - height < TEXT_BOTTOM:
-            y = TEXT_BOTTOM + height
+        if x < text_area[0] and y - height < text_area[1]:
+            y = text_area[1] + height
         # Below any label it would cover.
         for other_x, other_y, other_width in sorted(labels, key=lambda label: label[1]):
             if x < other_x + other_width and other_x < x + width and abs(y - other_y) < height + 4:
@@ -58,12 +61,28 @@ def _mark(image, detections, attitude):
                         cv2.LINE_AA)
 
 
-def record(seed, path, detector=None):
-    """Fly one race into an MP4; returns its race.Result and the frame count."""
+def _mark_partials(image, partials):
+    """The corners of each gate partly in view, joined by an open line."""
+    for names, points, _ in partials:
+        # Along the square, starting after the missing corner.
+        order = np.argsort((names - (6 - names.sum())) % 4)
+        corners = np.round(points[order]).astype(np.int32)
+        cv2.polylines(image, [corners], False, PARTIAL_COLOR, 2, cv2.LINE_AA)
+        for corner in corners:
+            cv2.circle(image, corner.tolist(), 5, PARTIAL_COLOR, 2, cv2.LINE_AA)
+
+
+def _writer(path):
     writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), FPS,
                              (camera.WIDTH, camera.HEIGHT))
     if not writer.isOpened():
         sys.exit(f"cannot open video writer for {path}")
+    return writer
+
+
+def record(seed, path, detector=None):
+    """Fly one race into an MP4; returns its race.Result and the frame count."""
+    writer = _writer(path)
     gates = random_course(seed).gates
     steps = frames = 0
 
@@ -87,11 +106,61 @@ def record(seed, path, detector=None):
     return result, frames
 
 
+class _LastLooked:
+    """The detector, remembering the image it was last given."""
+
+    def __init__(self, detector):
+        self.detector = detector
+        self.frame = None
+
+    def raw(self, frame):
+        self.frame = frame
+        return self.detector.raw(frame)
+
+
+def record_vision(seed, path, detector=None):
+    """Fly one race by vision into an MP4; returns its race.VisionResult and the frame count."""
+    writer = _writer(path)
+    course = random_course(seed)
+    looked = _LastLooked(detector or Detector())
+    drawn = deque()  # (image, attitude), from the one last looked at on
+    frames = 0
+
+    def film(obs, tracker, pilot, image):
+        nonlocal frames
+        if image is None:
+            return
+        drawn.append((image, obs.attitude))
+        if looked.frame is None:
+            shown = image.copy()
+        else:
+            while drawn[0][0] is not looked.frame:
+                drawn.popleft()
+            shown = looked.frame.copy()
+            _mark_partials(shown, pilot.partials)
+            _mark(shown, pilot.found, drawn[0][1], VISION_TEXT_AREA)
+        error = np.linalg.norm(pilot.estimator.now()[0] + course.start - obs.exact.position)
+        _overlay(shown, (
+            f"time {obs.time:.2f} s",
+            f"speed {np.linalg.norm(obs.exact.velocity):.1f} m/s",
+            f"gate {min(tracker.next_gate + 1, len(course.gates))}/{len(course.gates)}",
+            f"position error {error:.2f} m",
+        ))
+        writer.write(shown)
+        frames += 1
+
+    result = race.fly_by_vision(seed, detector=looked, on_step=film)
+    writer.release()
+    return result, frames
+
+
 def main(argv=None, detector=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--out", required=True, help="MP4 file to write")
-    parser.add_argument("--detect", action="store_true", help="draw the gates the detector finds")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--detect", action="store_true", help="draw the gates the detector finds")
+    mode.add_argument("--vision", action="store_true", help="film a flight by vision")
     args = parser.parse_args(argv)
 
     hits = []
@@ -104,7 +173,10 @@ def main(argv=None, detector=None):
             hits.append(bool(found))
             return found
 
-    result, frames = record(args.seed, args.out, detect)
+    if args.vision:
+        result, frames = record_vision(args.seed, args.out, detector)
+    else:
+        result, frames = record(args.seed, args.out, detect)
     print(f"seed {result.seed}: {result.reason}, {result.gates} gates in {result.time:.2f} s, "
           f"{frames} frames in {args.out}")
     if args.detect:
