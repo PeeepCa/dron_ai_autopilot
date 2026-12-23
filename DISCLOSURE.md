@@ -25,6 +25,17 @@ These are the direct dependencies. Versions are from `uv.lock`. Licences are fro
 
 On the Jetson (JetPack 7.2, Python 3.12), torch is the standard PyPI package (2.16.0+cu132).
 
+## Flight controllers
+
+Our autopilot is tested with these two programs. They run as separate programs and talk to ours over network ports. Their code and programs are **not included** in this repository: `scripts/build_fc.sh` downloads and builds them outside it. Only our own settings files are here.
+
+| Program | Version | Licence |
+|---|---|---|
+| [ArduPilot](https://github.com/ArduPilot/ardupilot) | Copter-4.7.3 | GPL, version 3 or later |
+| [Betaflight](https://github.com/betaflight/betaflight) | 2026.12.2 | GPL, version 3 or later |
+
+To build ArduPilot, the script also installs empy 3.3.4 (LGPL), pexpect 4.9.0 (ISC) and future 1.0.0 (MIT).
+
 ## Training data
 
 The gate detector is trained on images made by our own code and on real racing images from this dataset:

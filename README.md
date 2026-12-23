@@ -12,6 +12,7 @@ Please read these first.
 - The autopilot flies through gates only in our simulator. There the normal race gets the **exact position** of the drone and the **map of the gates**. The vision race gets neither (see [Flying by vision](#flying-by-vision)).
 - With the stand-in it gets no position. It **only holds the drone level**. The stand-in check tests the connection, timing and message format, not flying.
 - **Flying by vision works in our simulator only.** Its sensor errors are our own assumptions. It is **not proven** with real cameras, with the official simulator or faster than 4 m/s. There is no learned controller.
+- ArduPilot and Betaflight fly only as programs on the PC, against our physics (see [Flight controllers](#flight-controllers)). No real board has been used.
 - Outside the vision race, the camera pictures of our simulator are plain drawings of gates and IMU data has no noise.
 - Some drone and course values are our own guesses (see [docs/DECISIONS.md](docs/DECISIONS.md)).
 - It is not tested with the official simulator and has never flown real hardware. The detector was tested on real racing photos, with limits (see [Gate detector](#gate-detector)).
@@ -91,7 +92,51 @@ It takes about 30 minutes on 4 CPU cores. When tuning, add `--start 1000` to use
 
 **Measured on Linux (x86_64): 100 of 100 races finished**, in about 28 s each (median). The largest position error in a race was 0.81 m (median) and 2.35 m at worst. The drone steers by gates it has just seen, so this error matters less than it looks. A race repeats exactly only with the same Python and package versions; tiny rounding differences can change a race.
 
+With `--seeds 1`, the vision race uses all cores for the detector, so its time per picture shows what the computer can do. Several races share the cores.
+
 Flying by vision has not been run on the Jetson. Details: [specs/fly-by-vision.md](specs/fly-by-vision.md).
+
+## Flight controllers
+
+The same autopilot can fly our courses through the real software of ArduPilot (Copter-4.7.3) or Betaflight (2026.12.2). Both run as programs on the PC and drive the four motors of our simulated drone.
+
+Build both once. This needs git, uv, make, a C/C++ compiler and a network connection. It takes about 10 to 20 minutes and 1.2 GB in `../fc`, beside the project folder:
+
+```
+bash scripts/build_fc.sh
+```
+
+Then race. `--fc` is `ardupilot` or `betaflight`:
+
+```
+uv run python -m autopilot.fc.race --fc ardupilot --seeds 10
+uv run python -m autopilot.fc.race --fc ardupilot --vision --seeds 10
+uv run python -m autopilot.fc.race --fc ardupilot --cut 14 --seeds 1
+```
+
+- Races run one after another. `--start N` sets the first seed. Run only one Betaflight race at a time, because its ports are fixed.
+- By exact position, all races must finish. With `--vision`, at least 90% must finish. The sensors have the constant errors and noise listed above and pictures are 67 ms late, but there are no corrupt samples and no second without gates.
+- `--cut S` stops all commands after S seconds. It passes if the drone is then on the ground or its motors are off within 15 s.
+- Tests that need the two programs are skipped if these are not built.
+
+**Measured on a 4-core Linux PC (2026-12-23), seeds 0 to 9:**
+
+| | ArduPilot | Betaflight |
+|---|---|---|
+| Exact position | 10 of 10 | 10 of 10 |
+| By vision | 10 of 10 | 10 of 10 |
+| Commands cut at 14 s | lands slowly, down at 23.4 s | drops the drone, down at 15.0 s |
+
+The largest position error in the 20 vision races was 4.09 m.
+
+**Not proven:**
+
+- Real flight controller boards.
+- The settings for a real drone. They fit our simulated drone only. **Do not copy them to a real board:** `ardupilot.parm` skips an arming check (`ARMING_SKIPCHK 16`), for simulation only.
+- Running in real time. Betaflight's simulator was slowed to 0.4 of real time or less, and ArduPilot waits for our physics.
+- Building and racing on the Jetson.
+
+Details: [specs/flight-controllers.md](specs/flight-controllers.md).
 
 ## Gate detector
 
@@ -136,5 +181,6 @@ After `wt-done.sh`, tick the task in `docs/TASKS.md` on `main` and commit.
 - [specs/foundation.md](specs/foundation.md): what this first batch must do
 - [specs/gate-vision.md](specs/gate-vision.md): what the gate detector batch must do
 - [specs/fly-by-vision.md](specs/fly-by-vision.md): what the flying by vision batch must do
+- [specs/flight-controllers.md](specs/flight-controllers.md): what the flight controller batch must do
 - [models/README.md](models/README.md): how the committed model was trained and its figures
 - [DISCLOSURE.md](DISCLOSURE.md): AI tools and open-source software used
