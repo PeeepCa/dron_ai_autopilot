@@ -277,3 +277,25 @@ def test_disagreeing_sightings_do_not_move_a_passed_gate():
     gate.passed = True
     hover.images(4, (8.0, 3.5, -1.5))
     assert np.allclose(gate.center, OTHER, atol=0.3)
+
+
+def test_a_wrong_first_direction_is_corrected():
+    # Race 1012: a far gate's direction was seen mirrored at first, then right.
+    hover = Hover()
+    center = np.array([12.0, 0.0, -1.5])
+    for yaw in [0.9] * 60 + [0.0] * 60:
+        for _ in range(EVERY):
+            hover.estimator.sense(hover.step * DT, -GRAVITY, LEVEL)
+            hover.step += 1
+        hover.estimator.see((hover.step - 1) * DT, [(center, yaw, True)])
+    (gate,) = hover.estimator.gates
+    assert gate.yaw == pytest.approx(0.0, abs=0.1)
+
+
+def test_a_gate_hidden_behind_a_nearer_one_is_kept():
+    # Race 1016: the next gate disappeared behind the frame of the nearer one.
+    hover = Hover()
+    nearer, behind = (4.0, 0.0, -1.0), (11.0, 3.0, -1.5)
+    hover.images(20, nearer, behind)
+    hover.images(20, nearer)
+    assert len(hover.near(behind)) == 1
