@@ -268,3 +268,12 @@ def test_three_disagreeing_sightings_in_a_row_move_a_gate():
     hover.images(1, moved)
     assert list(hover.estimator.gates) == [gate]
     assert np.allclose(gate.center, moved, atol=0.3)
+
+
+def test_disagreeing_sightings_do_not_move_a_passed_gate():
+    hover = Hover()
+    hover.images(20, OTHER)
+    (gate,) = hover.estimator.gates
+    gate.passed = True
+    hover.images(4, (8.0, 3.5, -1.5))
+    assert np.allclose(gate.center, OTHER, atol=0.3)
