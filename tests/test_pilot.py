@@ -9,6 +9,7 @@ from autopilot.camera import HEIGHT, WIDTH, project
 from autopilot.course import OPENING, Course, Gate, Tracker, random_course
 from autopilot.pilot import VisionPilot
 from autopilot.sim.rotorpy_link import RotorpyLink
+from autopilot.sim.scenery import Scenery
 from autopilot.types import ExactState
 from autopilot.vision.detector import Detection, encode
 
@@ -211,3 +212,21 @@ def test_the_speed_sets_how_steeply_the_pilot_sets_off(options, degrees):
         pilot.sense(obs)
         command = pilot.step(obs)
     assert np.degrees(command.body_rates[1]) == pytest.approx(-degrees, abs=0.5)
+
+
+@pytest.mark.parametrize("roll", [55, -55])
+def test_finds_a_gate_while_banked_as_steeply_as_at_top_speed(roll):
+    pilot = VisionPilot()
+    attitude = np.roll(Rotation.from_euler("ZYX", (0.0, 0.0, roll), degrees=True).as_quat(), 1)
+    gate = Gate(np.array([7.0, 0.0, -2.0]), 0.0)
+    scenery = Scenery(1)
+    obs = RotorpyLink(START, 0.0).observe()
+    for k in range(3):
+        frame = scenery.draw((gate,), START, attitude)
+        sensed = dataclasses.replace(obs, time=k / 30, attitude=attitude, frame=frame,
+                                     frame_time=k / 30, accel=np.array([0.0, 0.0, -9.81]), exact=None)
+        pilot.sense(sensed)
+        pilot.step(sensed)
+    # The estimator's frame starts at the drone.
+    centres = [known.center for known in pilot.estimator.gates]
+    assert len(centres) == 1 and np.linalg.norm(centres[0] - (gate.center - START)) < 0.5, centres
