@@ -120,6 +120,14 @@ def flight():
                 record["rates"].append((axis, sign, reached, max(seen, default=0.0)))
                 flown.command = Command(0.3, (0.0, 0.0, 0.0))
                 flown.run(0.2)
+        thrusts = []
+        for sign in (1, -1) * 5:
+            flown.command = Command(0.11, (0.0, sign * 6.0, 0.0))
+            for _ in range(60):
+                flown.step()
+                speeds = link.state["rotor_speeds"] / link.drone.rotor_speed_max
+                thrusts.append(np.mean(speeds**2))
+        record["low_thrust"] = np.mean(thrusts)
         record["armed_at_end"] = fc.armed
         record["telemetry"] = flown.telemetry
         record["end"] = link.steps * DT
@@ -161,6 +169,12 @@ def test_body_rates(flight):
     for axis, sign, reached, seen in flight["rates"]:
         assert reached, f"axis {axis}, sign {sign}: not 1.6 rad/s within 0.2 s"
         assert seen > 1.5, f"axis {axis}, sign {sign}: telemetry shows {seen}"
+
+
+@needs_program
+def test_hard_turns_add_little_to_low_thrust(flight):
+    # measured 0.28 with airmode off, 0.51 with it on; hard turns always add some
+    assert flight["low_thrust"] < 0.4
 
 
 @needs_program
