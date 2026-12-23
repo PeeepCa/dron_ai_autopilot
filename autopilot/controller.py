@@ -17,14 +17,16 @@ K_VEL = 4.0  # 1/s
 K_INT = 3.0  # 1/s^2
 MAX_INT = np.array([1.5, 1.5, 4.0])  # m/s^2
 MAX_TILT = np.radians(35)
-K_ATT = np.array([10.0, 10.0, 3.0])  # 1/s, about [forward, right, down]
+K_TILT = 10.0  # 1/s, attitude gain about forward and right
+K_YAW = 3.0  # 1/s, about down
 MAX_RATE = np.array([6.0, 6.0, 2.0])  # rad/s
 
 
 class Controller:
     """Flies the course's gates in order; without exact state it only holds level."""
 
-    def __init__(self, course):
+    def __init__(self, course, tilt_gain=K_TILT):
+        self.k_att = np.array([tilt_gain, tilt_gain, K_YAW])
         self.gates = course.gates
         self.next_gate = 0
         self.integral = np.zeros(3)
@@ -90,4 +92,4 @@ class Controller:
         right /= np.linalg.norm(right)
         target = np.column_stack([np.cross(right, down), right, down])
         error = Rotation.from_matrix(attitude.T @ target).as_rotvec()
-        return tuple(np.clip(K_ATT * error, -MAX_RATE, MAX_RATE).tolist())
+        return tuple(np.clip(self.k_att * error, -MAX_RATE, MAX_RATE).tolist())
