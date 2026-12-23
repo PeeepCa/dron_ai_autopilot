@@ -100,7 +100,9 @@ def fly(fc, seed, vision=False, cut=None):
             if cut is None or state.time <= cut:
                 limit = VISION_TIME_LIMIT if vision else TIME_LIMIT
                 reason = _end(event, tracker, state.time, limit)
-            elif position[2] >= -DRONE_RADIUS or not link.control["cmd_motor_speeds"].any():
+            elif link.flying and (
+                position[2] >= -DRONE_RADIUS or not link.control["cmd_motor_speeds"].any()
+            ):
                 reason = "down"
             elif state.time >= cut + CUT_TIME:
                 reason = "time limit"

@@ -222,6 +222,11 @@ def test_cut_passes_with_motors_off_or_on_the_ground(fakes, name, vision, failsa
     assert fakes.gains == [GAINS[name]]
 
 
+def test_cut_fails_when_the_drone_never_lifted_off(fakes):
+    fakes.use("ardupilot", drop=0.0)
+    assert fc_race.fly("ardupilot", SEED, cut=2.5).reason == "time limit"
+
+
 def test_cut_fails_when_the_drone_is_still_in_the_air_after_15_s(fakes):
     fakes.use("ardupilot", failsafe=0.25)
     result = fc_race.fly("ardupilot", SEED, cut=2.5)
