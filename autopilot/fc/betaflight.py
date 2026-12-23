@@ -16,7 +16,7 @@ from autopilot.fc.msp import Parser, pack
 from autopilot.sim.motor_link import DT
 from autopilot.types import Observation
 
-FC_DIR = Path(os.environ.get("FC_DIR") or Path(__file__).parents[3] / "fc")
+FC_DIR = Path(os.environ.get("FC_DIR") or Path(__file__).parents[3] / "fc").absolute()
 PROGRAM = FC_DIR / "betaflight/obj/main/betaflight_SITL.elf"
 SETTINGS = Path(__file__).with_name("betaflight.txt")
 
