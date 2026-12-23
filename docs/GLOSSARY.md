@@ -36,3 +36,7 @@ One line per project term, so agents and humans use the same words:
 - partial gate: a gate with only 2 or 3 inner corners found
 - known gate: a gate the estimate remembers
 - scenery: the generated camera images of a race flown by vision
+- flight controller: the board, or its program, that turns body rates and thrust into motor speeds: ArduPilot or Betaflight
+- MSP: Betaflight's serial protocol for commands and readings
+- lockstep: the flight controller's program and our physics wait for each other at every step
+- cut: a test that stops all commands in flight

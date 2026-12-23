@@ -3,7 +3,7 @@
 ## Directory layout
 ```
 autopilot/types.py       Observation, Command, Autopilot
-autopilot/course.py      random courses, pass/hit checks
+autopilot/course.py      courses, pass/hit checks
 autopilot/sim/           RotorPy link, sensor errors, scenery
 autopilot/controller.py  steers from position
 autopilot/estimator.py   position and gates from sightings
@@ -12,6 +12,7 @@ autopilot/race.py        races; video.py films
 autopilot/camera.py      projection, gate images
 autopilot/vision/        training, detector, pose, evaluation
 autopilot/dcl/           official UDP interface
+autopilot/fc/            ArduPilot, Betaflight
 models/                  trained detector
 scripts/                 factory, benchmark
 ```
@@ -19,7 +20,7 @@ scripts/                 factory, benchmark
 ## Core components
 - Autopilot: `step(Observation) -> Command`.
 - Controller: conventional; level without exact state.
-- Detector: ONNX run by OpenCV.
+- Detector: ONNX, OpenCV.
 
 ## Data flow
 race: RotorPy link -> Observation with exact state -> controller -> Command -> link
