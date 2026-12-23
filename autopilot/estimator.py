@@ -154,7 +154,13 @@ class Estimator:
             gate = self.gates[index]
             if gate.passed:
                 continue
-            forget = gate.seen < 6 and frame_time - gate.last_seen > 1
+            # Our courses have no gates within 3 m of each other: the older one is a stale copy.
+            forget = (gate.seen < 6 and frame_time - gate.last_seen > 1) or any(
+                other.seen >= 12
+                and other.last_seen > gate.last_seen + 0.3
+                and np.linalg.norm(self._x[_gate(i)] - self._x[_gate(index)]) < 3
+                for i, other in enumerate(self.gates)
+            )
             # Only an image that shows some gate can tell that another one is not there.
             if not forget and sightings:
                 if axes is None:
@@ -166,6 +172,7 @@ class Estimator:
                     and np.linalg.norm(offset) < 14
                     and abs(right / forward) * F < WIDTH / 2 - 300 / forward
                     and abs(down / forward) * F < HEIGHT / 2 - 300 / forward
+                    and not self._hidden(offset)
                 ):
                     there = any(np.linalg.norm(s[0] - offset) < 2 for s in sightings)
                     gate.missed = 0 if there else gate.missed + 1
@@ -175,6 +182,17 @@ class Estimator:
                 self._x = self._x[keep]
                 self._P = self._P[np.ix_(keep, keep)]
                 del self.gates[index]
+
+    def _hidden(self, offset):
+        """Whether a nearer gate's frame may cover a gate at this offset from the drone."""
+        distance = np.linalg.norm(offset)
+        sight = offset / distance
+        for index in range(len(self.gates)):
+            nearer = self._x[_gate(index)] - self._x[POSITION]
+            depth = nearer @ sight
+            if 0 < depth < distance - 1 and np.linalg.norm(nearer - depth * sight) < 2.2:
+                return True
+        return False
 
     def _take(self, frame_time, offset, yaw, full, used):
         """Match one sighting to a gate, move a disagreeing gate, or remember a new one."""
@@ -265,6 +283,8 @@ class Estimator:
         if abs(turn) < 0.6 or gate.yaw_weight < weight:
             gate.yaw += turn * weight / (weight + gate.yaw_weight)
             gate.yaw_weight = min(gate.yaw_weight + weight, 2e4)
+        else:
+            gate.yaw_weight *= 0.9  # so that a wrong average gives way in the end
         gate.full = gate.full or bool(full)
         gate.seen += 1
         gate.last_seen = frame_time
