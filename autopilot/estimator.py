@@ -216,7 +216,7 @@ class Estimator:
             gate = self.gates[nearest]
             gate.rejected += 1
             used.add(nearest)
-            if gate.rejected >= 3:
+            if gate.rejected >= 3 and not gate.passed:
                 self._place(_gate(nearest), offset, R)
                 gate.yaw, gate.yaw_weight = yaw, _yaw_weight(offset, full)
                 gate.last_seen, gate.rejected, gate.seen = (
