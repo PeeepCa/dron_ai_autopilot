@@ -279,6 +279,15 @@ def test_exit_code_of_a_cut(fakes, monkeypatch, capsys, reason, passes):
     assert (code == 0) == passes
 
 
+@pytest.mark.parametrize("cut", ["nan", "inf", "0", "-1"])
+def test_impossible_cut_is_a_usage_error(fakes, monkeypatch, capsys, cut):
+    code, _, flown = command_line(
+        monkeypatch, capsys, ["--fc", "ardupilot", "--cut", cut, "--seeds", "1"],
+        lambda seed: "down")
+    assert code == 2
+    assert not flown
+
+
 @pytest.mark.parametrize("name", NAMES)
 def test_missing_program_is_one_line_naming_the_build_script(tmp_path, name):
     run = subprocess.run(

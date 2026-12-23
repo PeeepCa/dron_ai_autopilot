@@ -23,7 +23,9 @@ class GyroAttitude:
 
     def turn(self, time, gyro):
         """Body to NED quaternion [w, x, y, z] at `time`; the first call starts."""
-        rate = gyro - self.gyro_error
+        if self._time is None:
+            self._error = self.gyro_error
+        rate = gyro - self._error
         if self._time is None:
             x, y, z = np.mean(self._accels, axis=0)
             angles = [0, np.arctan2(x, np.hypot(y, z)), np.arctan2(-y, -z)]

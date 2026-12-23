@@ -16,10 +16,8 @@ from autopilot.sim.motor_link import DT
 from autopilot.types import Command, Observation
 
 _ROOT = Path(__file__).resolve().parents[2]
-PROGRAM = (
-    Path(os.environ.get("FC_DIR", _ROOT.parent / "fc"))
-    / "ardupilot/build/sitl/bin/arducopter"
-)
+FC_DIR = Path(os.environ.get("FC_DIR") or _ROOT.parent / "fc").absolute()
+PROGRAM = FC_DIR / "ardupilot/build/sitl/bin/arducopter"
 SETTINGS = Path(__file__).with_name("ardupilot.parm")
 GUIDED_NOGPS = 20
 # motor outputs in MotorLink's order: front left, front right, rear right, rear left
