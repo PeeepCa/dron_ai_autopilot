@@ -4,27 +4,29 @@
 ```
 autopilot/types.py       Observation, Command, Autopilot
 autopilot/course.py      random courses, pass/hit checks
-autopilot/sim/           RotorPy link: axes, IMU
-autopilot/controller.py  exact-state controller
-autopilot/race.py        races by seed; video.py films
+autopilot/sim/           RotorPy link, sensor errors, scenery
+autopilot/controller.py  steers from position
+autopilot/estimator.py   position and gates from sightings
+autopilot/pilot.py       flies by vision
+autopilot/race.py        races; video.py films
 autopilot/camera.py      projection, gate images
-autopilot/vision/        scenes, training, detector, pose, evaluation
-autopilot/dcl/           official UDP interface: stand-in, client, check
+autopilot/vision/        training, detector, pose, evaluation
+autopilot/dcl/           official UDP interface
 models/                  trained detector
 scripts/                 factory, benchmark
 ```
 
 ## Core components
-- Autopilot: `step(Observation) -> Command`; same code in both paths.
+- Autopilot: `step(Observation) -> Command`.
 - Controller: conventional; level without exact state.
-- Detector: ONNX run by OpenCV; not flying yet.
+- Detector: ONNX run by OpenCV.
 
 ## Data flow
 race: RotorPy link -> Observation with exact state -> controller -> Command -> link
 
 check: stand-in (real-time RotorPy) and client replace the link; no exact state
 
-vision: frame -> detector -> corners + attitude -> pose
+vision race: scenery + sensor errors -> detector -> pose -> estimator -> controller
 
 ## Constraints
 - Python 3.10+, managed with `uv`.

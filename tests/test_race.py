@@ -1,12 +1,16 @@
 import dataclasses
 import subprocess
 import sys
+import time
+from concurrent.futures import Future
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pytest
 
 from autopilot import race
+from autopilot.course import random_course
 from autopilot.types import Command
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -105,3 +109,269 @@ def test_seed_count_below_one_is_a_usage_error(seeds):
                          cwd=ROOT, capture_output=True, text=True)
     assert run.returncode == 2
     assert "at least 1" in run.stderr
+
+
+def test_a_negative_start_is_a_usage_error():
+    run = subprocess.run([sys.executable, "-m", "autopilot.race", "--seeds", "1", "--start", "-1"],
+                         cwd=ROOT, capture_output=True, text=True)
+    assert run.returncode == 2
+    assert "at least 0" in run.stderr
+
+
+# Flights by vision, with a fake pilot: the real one is too slow to fly here.
+
+SPIKE = np.array([3.0, 0.0, 0.0])
+
+
+def estimate(time):
+    """The fake pilot's position estimate: wrong by 3 m for a while, else zero."""
+    return SPIKE if 0.3 <= time < 0.4 else np.zeros(3)
+
+
+class FakePilot:
+    """Records what it is given and holds one command."""
+
+    thrust = 0.25
+    image_seconds = 0.0
+
+    def __init__(self, detector=None):
+        self.detector = detector
+        self.found, self.partials = [], []
+        self.estimator = self
+        self.sensed, self.stepped = [], []
+        self.frame_time = None
+
+    def now(self):
+        return estimate(self.sensed[-1].time if self.sensed else 0.0), np.zeros(3)
+
+    def sense(self, obs):
+        self.sensed.append(obs)
+
+    def step(self, obs):
+        assert obs is self.sensed[-1], "step comes after sense, with the same Observation"
+        self.stepped.append(obs)
+        if obs.frame_time != self.frame_time:
+            self.frame_time = obs.frame_time
+            time.sleep(self.image_seconds)
+        return Command(self.thrust, (0.0, 0.0, 0.0))
+
+
+def by_vision(monkeypatch, seed=0, limit=1.0, pilot=FakePilot, detector=None):
+    """A flight by vision: its result, the pilot and what on_step saw."""
+    monkeypatch.setattr(race, "VisionPilot", pilot)
+    monkeypatch.setattr(race, "VISION_TIME_LIMIT", limit)
+    seen, pilots = [], []
+
+    def on_step(obs, tracker, pilot, image):
+        seen.append((obs, image))
+        pilots.append(pilot)
+
+    result = race.fly_by_vision(seed, detector=detector, on_step=on_step)
+    assert all(p is pilots[0] for p in pilots)
+    return result, pilots[0], seen
+
+
+def test_vision_time_limit_is_120_seconds():
+    assert race.VISION_TIME_LIMIT == 120.0
+    assert race.TIME_LIMIT == 480.0
+
+
+def test_vision_flight_ends_at_its_time_limit(monkeypatch):
+    detector = object()
+    result, pilot, seen = by_vision(monkeypatch, detector=detector)
+    assert pilot.detector is detector
+    assert (result.seed, result.reason, result.gates) == (0, "time limit", 0)
+    assert result.time == pytest.approx(1.0, abs=1 / 60)
+    times = [obs.time for obs, _ in seen]
+    assert times[0] == 0
+    assert np.diff(times) == pytest.approx(1 / 120)
+    assert times[-1] == pytest.approx(result.time)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        result.gates = 1
+
+
+def test_a_falling_drone_is_a_ground_hit_by_vision(monkeypatch):
+    class Falling(FakePilot):
+        thrust = 0.0
+
+    result, _, _ = by_vision(monkeypatch, limit=5.0, pilot=Falling)
+    assert (result.reason, result.gates) == ("ground hit", 0)
+    assert 0 < result.time < 2
+
+
+def test_pilot_senses_every_step_commands_every_2nd_and_never_gets_exact(monkeypatch):
+    _, pilot, seen = by_vision(monkeypatch)
+    times = [obs.time for obs, _ in seen]
+    sensed = [obs.time for obs in pilot.sensed]
+    # The observation that ends the race need not be sensed.
+    assert len(times) - 1 <= len(sensed) <= len(times)
+    assert sensed == times[: len(sensed)]
+    assert [obs.time for obs in pilot.stepped] == sensed[::2]
+    assert all(obs.exact is None for obs in pilot.sensed)
+    assert all(obs.exact is not None for obs, _ in seen)
+    # Sensor errors are on.
+    assert not np.allclose(pilot.sensed[5].gyro, seen[5][0].gyro, atol=1e-6)
+
+
+def test_images_are_drawn_at_30_hz_and_reach_the_pilot_late(monkeypatch):
+    _, pilot, seen = by_vision(monkeypatch)
+    drawn = [i for i, (_, image) in enumerate(seen[:-1]) if image is not None]
+    assert drawn == list(range(0, len(seen) - 1, 4))
+    assert seen[0][1].shape == (360, 640, 3) and seen[0][1].dtype == np.uint8
+    for step, obs in enumerate(pilot.sensed):
+        if step < 8:
+            assert obs.frame is None and obs.frame_time is None
+        else:
+            taken = (step - 8) // 4 * 4
+            assert obs.frame_time == pytest.approx(taken / 120)
+            assert np.array_equal(obs.frame, seen[taken][1])
+
+
+def test_images_have_no_gates_while_they_are_hidden(monkeypatch):
+    seeds, draws = [], []
+
+    class Hiding(race.Sensors):
+        def __init__(self, seed):
+            seeds.append(seed)
+            super().__init__(seed)
+
+        def gates_hidden(self, time):
+            return 0.2 <= time < 0.4
+
+    class Watched(race.Scenery):
+        def __init__(self, seed):
+            seeds.append(seed)
+            super().__init__(seed)
+
+        def draw(self, gates, position, attitude):
+            draws.append((len(gates), np.array(position)))
+            return super().draw(gates, position, attitude)
+
+    monkeypatch.setattr(race, "Sensors", Hiding)
+    monkeypatch.setattr(race, "Scenery", Watched)
+    _, _, seen = by_vision(monkeypatch, seed=3)
+    assert seeds == [3, 3]
+    drawn = [obs for obs, image in seen if image is not None]
+    assert len(draws) >= len(drawn) >= 29
+    for obs, (gates, position) in zip(drawn, draws):
+        assert gates == (0 if 0.2 <= obs.time < 0.4 else 10), obs.time
+        assert position == pytest.approx(obs.exact.position)
+
+
+def test_position_errors_are_estimate_plus_start_against_the_truth(monkeypatch):
+    result, _, seen = by_vision(monkeypatch)
+    start = random_course(0).start
+    errors = [np.linalg.norm(estimate(obs.time) + start - obs.exact.position)
+              for obs, _ in seen]
+    assert max(errors) > 2.5 > 1.5 > errors[-1]
+    assert result.worst_error == pytest.approx(max(errors), abs=0.05)
+    assert result.last_error == pytest.approx(errors[-1], abs=0.05)
+
+
+def test_image_ms_is_the_time_the_pilot_spends_on_a_new_image(monkeypatch):
+    class Slow(FakePilot):
+        image_seconds = 0.02
+
+    result, _, _ = by_vision(monkeypatch, pilot=Slow)
+    assert 19 <= result.image_ms < 100
+
+
+# The command line, with the flights faked and the worker pool run in this process.
+
+
+class InlinePool:
+    def __init__(self, *args, initializer=None, initargs=(), **kwargs):
+        if initializer:
+            initializer(*initargs)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *error):
+        return False
+
+    def map(self, fn, *iterables, **kwargs):
+        return map(fn, *iterables)
+
+    def submit(self, fn, *args, **kwargs):
+        future = Future()
+        future.set_result(fn(*args, **kwargs))
+        return future
+
+
+def command_line(monkeypatch, capsys, argv):
+    """Exit code and printed lines of `main(argv)`."""
+    monkeypatch.setattr(race, "ProcessPoolExecutor", InlinePool)
+    with pytest.raises(SystemExit) as stop:
+        race.main(argv)
+    return stop.value.code or 0, capsys.readouterr().out.strip().splitlines()
+
+
+def vision_results(monkeypatch, failed=(), image_ms=lambda seed: 12.0):
+    """Fake `fly_by_vision`; returns the seeds it was asked to fly."""
+    flown = []
+
+    def fake(seed, detector=None, on_step=None):
+        flown.append(seed)
+        reason = "gate hit" if seed in failed else "finished"
+        return race.VisionResult(seed=seed, reason=reason, gates=7, time=26.4,
+                                 worst_error=1.43, last_error=0.58,
+                                 image_ms=image_ms(seed))
+
+    monkeypatch.setattr(race, "fly_by_vision", fake)
+    return flown
+
+
+def test_vision_prints_each_race_the_share_and_the_median_time(monkeypatch, capsys):
+    flown = vision_results(monkeypatch, failed=(3001,),
+                           image_ms=lambda seed: {3000: 11.0, 3001: 12.0, 3002: 46.0}[seed])
+    code, lines = command_line(monkeypatch, capsys,
+                               ["--vision", "--start", "3000", "--seeds", "3"])
+    assert flown == [3000, 3001, 3002]
+    assert code == 1
+    for seed, reason in ((3000, "finished"), (3001, "gate hit"), (3002, "finished")):
+        line, = [line for line in lines if str(seed) in line]
+        for part in (reason, "7", "26.4", "1.4"):
+            assert part in line
+        assert "0.58" in line or "0.6" in line
+    summary = "\n".join(line for line in lines if "300" not in line)
+    assert "2/3" in summary
+    assert "12" in summary and "23" not in summary  # the median, not the mean
+
+
+@pytest.mark.parametrize("failures, code", [(0, 0), (1, 0), (2, 1)])
+def test_vision_exits_0_only_from_95_percent_finished(monkeypatch, capsys, failures, code):
+    flown = vision_results(monkeypatch, failed=range(failures))
+    got, lines = command_line(monkeypatch, capsys, ["--vision", "--seeds", "20"])
+    assert flown == list(range(20))
+    assert got == code
+    assert f"{20 - failures}/20" in "\n".join(lines)
+
+
+def test_vision_workers_use_one_opencv_thread(monkeypatch, capsys):
+    threads = []
+    before = cv2.getNumThreads()
+    cv2.setNumThreads(4)
+    vision_results(monkeypatch, image_ms=lambda seed: threads.append(cv2.getNumThreads()) or 12.0)
+    try:
+        command_line(monkeypatch, capsys, ["--vision", "--seeds", "2"])
+    finally:
+        cv2.setNumThreads(before)
+    assert threads == [1, 1]
+
+
+@pytest.mark.parametrize("options, seeds", [([], range(20)), (["--start", "5"], range(5, 25))])
+def test_exact_race_output_and_exit_code_stay(monkeypatch, capsys, options, seeds):
+    bad = seeds[1]
+    flown = []
+
+    def fake(seed):
+        flown.append(seed)
+        return race.Result(seed, "ground hit" if seed == bad else "finished", 10, 30.0)
+
+    monkeypatch.setattr(race, "fly", fake)
+    code, lines = command_line(monkeypatch, capsys, [*options, "--seeds", "20"])
+    assert flown == list(seeds)
+    # 19 of 20 is not enough without --vision.
+    assert code == 1
+    assert lines == [f"seed {bad}: ground hit", "finished 19/20"]

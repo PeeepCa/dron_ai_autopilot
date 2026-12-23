@@ -1,0 +1,324 @@
+import numpy as np
+import pytest
+from scipy.spatial.transform import Rotation
+
+from autopilot import camera
+from autopilot.course import OPENING, Gate
+from autopilot.estimator import Estimator
+
+DT = 1 / 120
+EVERY = 4  # samples per image, 30 Hz
+LATE = 8  # samples from image to sightings, 67 ms
+GRAVITY = np.array([0.0, 0.0, 9.81])
+LEVEL = np.array([1.0, 0.0, 0.0, 0.0])
+SPEED, RAMP = 2.0, 3.0
+
+
+def path(time):
+    """Position, velocity and acceleration of a smooth weaving flight from rest."""
+    if time < RAMP:
+        w = np.pi / RAMP
+        n = SPEED / 2 * (time - np.sin(w * time) / w)
+        dn = SPEED / 2 * (1 - np.cos(w * time))
+        ddn = SPEED / 2 * w * np.sin(w * time)
+    else:
+        n, dn, ddn = SPEED * (time - RAMP / 2), SPEED, 0.0
+    position, slope, bend = [n], [1.0], [0.0]
+    for amplitude, length in ((2.0, 30.0), (0.5, 25.0)):
+        k = 2 * np.pi / length
+        position.append(amplitude * np.sin(k * n))
+        slope.append(amplitude * k * np.cos(k * n))
+        bend.append(-amplitude * k * k * np.sin(k * n))
+    position, slope, bend = map(np.array, (position, slope, bend))
+    return position, slope * dn, bend * dn**2 + slope * ddn
+
+
+def attitude_of(velocity_direction, force):
+    """Body to NED rotation of a multirotor with this specific force and heading."""
+    down = -force / np.linalg.norm(force)
+    right = np.cross(down, (*velocity_direction[:2], 0.0))
+    right /= np.linalg.norm(right)
+    return Rotation.from_matrix(np.column_stack((np.cross(right, down), right, down)))
+
+
+def course():
+    gates = []
+    for along in np.arange(8.0, 75.0, 7.0):
+        position, direction, _ = path(along / SPEED + RAMP / 2)
+        gates.append(Gate(position - (0.0, 0.0, 0.7), np.arctan2(direction[1], direction[0])))
+    return gates
+
+
+def view(gate, position, attitude):
+    """True if all of the gate's inner corners are in the image, False if 2 or 3, else None."""
+    pixels, depth = camera.project(gate.corners(OPENING), position, attitude)
+    inside = (depth > 0) & (pixels > 0).all(axis=1) & (pixels < (camera.WIDTH, camera.HEIGHT)).all(axis=1)
+    distance = np.linalg.norm(gate.center - position)
+    if inside.sum() == 4 and distance < 25:
+        return True
+    if inside.sum() >= 2 and distance < 14:
+        return False
+    return None
+
+
+def fly(estimator, seed, seconds=20.0, tilted=True, corrupt=0.0, blind=(0.0, 0.0), extra=None):
+    """Fly the path with the spec's sensor errors; returns the accelerometer error.
+
+    extra(image time, sightings) may change the sightings of an image.
+    """
+    rng = np.random.default_rng(seed)
+    bad = np.random.default_rng([seed, 1])
+    bias = rng.uniform(-0.2, 0.2, 3)
+    error = Rotation.from_rotvec(np.radians(rng.uniform(-0.5, 0.5, 3)) * tilted)
+    gates = course()
+    images = []
+    for step in range(int(round(seconds / DT)) + 1):
+        time = step * DT
+        position, velocity, acceleration = path(time)
+        direction = velocity if time > 0 else path(0.01)[1]
+        force = acceleration - GRAVITY
+        rotation = attitude_of(direction, force)
+        accel = rotation.inv().apply(force) + bias + rng.normal(0, 0.3, 3)
+        if bad.random() < corrupt:
+            accel = bad.uniform(-150, 150, 3) if bad.random() < 0.5 else accel * np.nan
+        estimator.sense(time, accel, np.roll((error * rotation).as_quat(), 1))
+        if step % EVERY == 0:
+            true_attitude = np.roll(rotation.as_quat(), 1)
+            sightings = []
+            for gate in gates:
+                full = view(gate, position, true_attitude)
+                if full is None:
+                    continue
+                offset = error.apply(gate.center - position)
+                distance = np.linalg.norm(offset)
+                sight = offset / distance
+                noise = rng.normal(0, 0.5 * (0.02 + 0.012 * distance), 3)
+                noise += sight * rng.normal(0, 0.5 * (0.03 + 0.004 * distance**2))
+                sightings.append((offset + noise, gate.yaw + rng.normal(0, 0.05), full))
+            if blind[0] <= time < blind[1]:
+                sightings = []
+            images.append((time, sightings))
+        if step >= LATE and (step - LATE) % EVERY == 0:
+            frame_time, sightings = images.pop(0)
+            if extra:
+                sightings = extra(frame_time, sightings)
+            estimator.see(frame_time, sightings)
+    return bias
+
+
+def errors(estimator, time=20.0):
+    position, velocity = estimator.now()
+    truth = path(time)
+    return np.linalg.norm(position - truth[0]), np.linalg.norm(velocity - truth[1])
+
+
+class Hover:
+    """A level drone at rest at zero, facing north, with a perfect accelerometer."""
+
+    def __init__(self):
+        self.estimator = Estimator()
+        self.step = 0
+
+    def images(self, count, *gates, full=True):
+        """Show gates, each a NED centre facing north, in `count` images."""
+        for _ in range(count):
+            for _ in range(EVERY):
+                self.estimator.sense(self.step * DT, -GRAVITY, LEVEL)
+                self.step += 1
+            sightings = [(np.array(gate, float), 0.0, full) for gate in gates]
+            self.estimator.see((self.step - 1) * DT, sightings)
+
+    def near(self, center, within=0.3):
+        return [g for g in self.estimator.gates if np.linalg.norm(g.center - center) < within]
+
+
+REAL = (10.0, -3.0, -1.5)
+OTHER = (8.0, 2.0, -1.5)
+
+
+def test_starts_at_zero_and_replaces_corrupt_samples():
+    estimator = Estimator()
+    for step in range(120):
+        accel = -GRAVITY
+        if step == 30:
+            accel = np.full(3, np.nan)
+        if step == 60:
+            accel = np.array([150.0, -150.0, 150.0])
+        estimator.sense(step * DT, accel, LEVEL)
+    position, velocity = estimator.now()
+    assert np.allclose(position, 0, atol=1e-6) and np.allclose(velocity, 0, atol=1e-6)
+    assert np.allclose(estimator.accel_error, 0)
+    assert list(estimator.gates) == []
+
+
+def test_attitude_at_gives_the_newest_sample_not_after_the_frame():
+    estimator = Estimator()
+    turns = [np.roll(Rotation.from_euler("z", 0.01 * k).as_quat(), 1) for k in range(20)]
+    for step, attitude in enumerate(turns):
+        estimator.sense(step * DT, -GRAVITY, attitude)
+    assert np.allclose(estimator.attitude_at(8 * DT), turns[8])
+    assert np.allclose(estimator.attitude_at(8.5 * DT), turns[8])
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_position_and_velocity_with_late_sightings(seed):
+    estimator = Estimator()
+    fly(estimator, seed)
+    position, velocity = errors(estimator)
+    assert position < 0.5 and velocity < 0.2
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_corrupt_samples_and_a_second_without_sightings(seed):
+    estimator = Estimator()
+    fly(estimator, seed, corrupt=0.01, blind=(10.0, 11.0))
+    position, velocity = errors(estimator)
+    assert position < 0.5 and velocity < 0.2
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_finds_the_accelerometer_error(seed):
+    estimator = Estimator()
+    bias = fly(estimator, seed, tilted=False)
+    assert np.abs(estimator.accel_error - bias).max() < 0.1
+
+
+def test_one_sighting_10_m_off_changes_nothing():
+    def spoil(frame_time, sightings):
+        if abs(frame_time - 10.0) < DT / 2:
+            offset, yaw, full = sightings[0]
+            return sightings + [(offset + (0.0, 10.0, 0.0), yaw, full)]
+        return sightings
+
+    clean, spoiled = Estimator(), Estimator()
+    fly(clean, 0, seconds=12.0)
+    fly(spoiled, 0, seconds=12.0, extra=spoil)
+    assert np.allclose(spoiled.now()[0], clean.now()[0], atol=0.01)
+    assert np.allclose(spoiled.now()[1], clean.now()[1], atol=0.01)
+    assert len(spoiled.gates) == len(clean.gates)
+    for a, b in zip(spoiled.gates, clean.gates):
+        assert np.allclose(a.center, b.center, atol=0.01) and a.seen == b.seen
+
+
+@pytest.mark.parametrize("second", [(10.0, 3.0, -1.5), (16.0, -3.0, -1.5)])
+def test_two_gates_6_m_apart_are_kept_apart(second):
+    hover = Hover()
+    hover.images(30, REAL, second)
+    assert len(hover.estimator.gates) == 2
+    for center in (REAL, second):
+        (gate,) = hover.near(center)
+        assert gate.seen == 30 and gate.passed is False
+        assert gate.last_seen == pytest.approx((hover.step - 1) * DT)
+        assert gate.yaw == pytest.approx(0.0, abs=0.05)
+
+
+def test_a_gate_missing_from_view_is_forgotten():
+    hover = Hover()
+    hover.images(8, REAL, OTHER)
+    (real,), (false,) = hover.near(REAL), hover.near(OTHER)
+    hover.images(8, REAL)
+    assert list(hover.estimator.gates) == [real]
+
+
+def test_a_gate_seen_a_few_times_is_forgotten_after_a_second():
+    far = (20.0, 4.0, -3.0)
+    hover = Hover()
+    hover.images(3, REAL, far)
+    hover.images(20, REAL)
+    assert len(hover.near(far)) == 1
+    hover.images(20, REAL)
+    assert len(hover.estimator.gates) == 1 and len(hover.near(REAL)) == 1
+
+
+def test_a_passed_gate_is_not_forgotten():
+    hover = Hover()
+    hover.images(8, REAL, OTHER)
+    (passed,) = hover.near(OTHER)
+    passed.passed = True
+    center = passed.center.copy()
+    hover.images(60, REAL)
+    assert passed in hover.estimator.gates
+    assert np.allclose(passed.center, center, atol=0.1)
+
+
+def test_far_and_partly_seen_sightings_make_no_gate():
+    hover = Hover()
+    hover.images(3, (30.0, 0.0, -4.0))
+    hover.images(3, (16.0, 0.0, -2.0), full=False)
+    assert list(hover.estimator.gates) == []
+    hover.images(3, (10.0, 0.0, -1.5), full=False)
+    assert len(hover.estimator.gates) == 1
+
+
+@pytest.mark.parametrize("count, full", [(5, True), (30, False)])
+def test_an_unproven_gate_does_not_move_the_drone(count, full):
+    hover = Hover()
+    hover.images(count, OTHER, full=full)
+    hover.images(4, (8.0, 2.15, -1.5), full=full)
+    assert np.allclose(hover.estimator.now()[0], 0, atol=1e-6)
+
+
+def test_three_disagreeing_sightings_in_a_row_move_a_gate():
+    moved = (8.0, 3.5, -1.5)
+    hover = Hover()
+    hover.images(20, OTHER)
+    (gate,) = hover.estimator.gates
+    hover.images(2, moved)
+    assert list(hover.near(OTHER)) == [gate]
+    hover.images(1, moved)
+    assert list(hover.estimator.gates) == [gate]
+    assert np.allclose(gate.center, moved, atol=0.3)
+
+
+def test_disagreeing_sightings_do_not_move_a_passed_gate():
+    hover = Hover()
+    hover.images(20, OTHER)
+    (gate,) = hover.estimator.gates
+    gate.passed = True
+    hover.images(4, (8.0, 3.5, -1.5))
+    assert np.allclose(gate.center, OTHER, atol=0.3)
+
+
+def test_a_wrong_first_direction_is_corrected():
+    # Race 1012: a far gate's direction was seen mirrored at first, then right.
+    hover = Hover()
+    center = np.array([12.0, 0.0, -1.5])
+    for yaw in [0.9] * 60 + [0.0] * 60:
+        for _ in range(EVERY):
+            hover.estimator.sense(hover.step * DT, -GRAVITY, LEVEL)
+            hover.step += 1
+        hover.estimator.see((hover.step - 1) * DT, [(center, yaw, True)])
+    (gate,) = hover.estimator.gates
+    assert gate.yaw == pytest.approx(0.0, abs=0.1)
+
+
+def test_a_gate_hidden_behind_a_nearer_one_is_kept():
+    # Race 1016: the next gate disappeared behind the frame of the nearer one.
+    hover = Hover()
+    nearer, behind = (4.0, 0.0, -1.0), (11.0, 3.0, -1.5)
+    hover.images(20, nearer, behind)
+    hover.images(20, nearer)
+    assert len(hover.near(behind)) == 1
+
+
+def test_an_old_copy_of_a_gate_is_forgotten():
+    # Race 1093: two known gates came to within 1 m, and the drone flew to the one not seen any more.
+    hover = Hover()
+    old = np.array([8.0, 0.0, -1.5])
+    hover.images(20, old)
+    # Under 10 sightings, so that the new gate moves and not the drone's own position.
+    for side in np.linspace(3.5, 1.0, 9):
+        hover.images(1, old + (0.0, side, 0.0))
+    hover.images(20, old + (0.0, 1.8, 0.0))
+    (gate,) = hover.estimator.gates
+    assert np.allclose(gate.center, old + (0.0, 1.8, 0.0), atol=0.5)
+
+
+def test_a_barely_seen_false_gate_does_not_replace_a_proven_one():
+    hover = Hover()
+    target = np.array([2.0, 0.0, -0.5])
+    hover.images(60, target)
+    hover.images(10)
+    for beyond in (3.3, 2.7, 2.4):
+        hover.images(1, target + (beyond, 0.0, 0.0))
+    assert len(hover.near(target)) == 1

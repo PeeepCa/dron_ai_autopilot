@@ -1,0 +1,121 @@
+"""Flies by vision: images and motion samples in, the present Controller's commands out."""
+
+from dataclasses import replace
+
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+from autopilot.controller import Controller
+from autopilot.course import Course, Gate
+from autopilot.estimator import Estimator
+from autopilot.types import Command, ExactState
+from autopilot.vision.detector import Detector, decode
+from autopilot.vision.partial import locate_partial, partial
+from autopilot.vision.pose import locate
+
+
+def _turn(angle):
+    """The angle within half a turn of zero."""
+    return (angle + np.pi) % (2 * np.pi) - np.pi
+
+
+class VisionPilot:
+    """Never reads `exact`: it steers from its own estimate, in a frame that starts at zero."""
+
+    def __init__(self, detector=None):
+        self.detector = detector if detector is not None else Detector()
+        self.estimator = Estimator()
+        self.found, self.partials = [], []
+        self._controller = Controller(Course(np.zeros(3), 0.0, ()))
+        self._route = []  # the passed gates, then the one flown to
+        self._hold = None  # stand-in gate behind the start, to stay there
+        self._frame_time = None
+        self._search = 0  # commands without a next gate
+
+    def sense(self, obs):
+        self.estimator.sense(obs.time, obs.accel, obs.attitude)
+
+    def step(self, obs) -> Command:
+        if obs.frame is not None and obs.frame_time != self._frame_time:
+            self._frame_time = obs.frame_time
+            self._look(obs.frame)
+        position, velocity = self.estimator.now()
+        controller = self._controller
+        # Only a gate not yet passed can have been forgotten.
+        self._route = [gate for gate in self._route if gate in self.estimator.gates]
+        self._choose(position, obs.attitude)
+
+        controller.gates = tuple(Gate(g.center, g.yaw) for g in self._route) or (self._hold,)
+        if not self._route:
+            controller.next_gate = 1  # past the last gate: the Controller stops 4 m beyond it
+        command = controller.step(replace(obs, exact=ExactState(position, velocity)))
+        if not self._route:
+            controller.next_gate = 0
+            return command
+        for gate in self._route[: controller.next_gate]:
+            gate.passed = True
+        if controller.next_gate >= len(self._route):
+            command = self._look_around(command)
+        return command
+
+    def _look(self, frame):
+        """Feed the estimator with the gates of a new image."""
+        attitude = self.estimator.attitude_at(self._frame_time)
+        raw = self.detector.raw(frame)
+        self.found = decode(raw)
+        self.partials = partial(raw, self.found)
+        full = ((locate(d.corners, attitude), True) for d in self.found)
+        cut = ((locate_partial(*p, attitude), False) for p in self.partials)
+        sightings = [(*pose, whole) for pose, whole in (*full, *cut) if pose is not None]
+        self.estimator.see(self._frame_time, sightings)
+
+    def _choose(self, position, attitude):
+        """Take the nearest likely gate as the next one (D48)."""
+        next_gate = self._controller.next_gate
+        passed = self._route[:next_gate]
+        if passed:
+            origin, heading = passed[-1].center, passed[-1].yaw
+        else:
+            origin = np.zeros(3)
+            if self._hold is None:
+                w, x, y, z = attitude
+                forward = Rotation.from_quat([x, y, z, w]).as_matrix()[:, 0]
+                yaw = np.arctan2(forward[1], forward[0])
+                self._hold = Gate(-4.0 * np.array([np.cos(yaw), np.sin(yaw), 0.0]), yaw)
+            heading = self._hold.yaw
+        current = self._route[next_gate] if next_gate < len(self._route) else None
+        if current is not None and np.linalg.norm(current.center - position) <= 3:
+            return
+
+        candidates = []
+        for gate in self.estimator.gates:
+            if (
+                gate in passed
+                or gate.seen < 12
+                or (self._frame_time - gate.last_seen > 1.5 and gate.seen < 15)
+                or any(np.linalg.norm(gate.center - p.center) < 4 for p in passed)
+            ):
+                continue
+            leg = gate.center - origin
+            length, bearing = np.linalg.norm(leg), np.arctan2(leg[1], leg[0])
+            if (
+                length > 4
+                and abs(_turn(bearing - heading)) < np.radians(75)
+                and abs(_turn(gate.yaw - bearing)) < np.radians(50)
+            ):
+                # The present choice is kept unless another is 1.5 m nearer.
+                candidates.append((length + (0 if gate is current else 1.5), gate))
+        if candidates:
+            best = min(candidates, key=lambda c: c[0])[1]
+            if best is not current:
+                self._route = [*passed, best]
+                self._search = 0
+
+    def _look_around(self, command):
+        """Turn left and right while no next gate is known."""
+        self._search += 1
+        seconds = self._search / 60
+        if seconds <= 0.7:
+            return command
+        side = 1 if seconds % 6 < 1.5 or seconds % 6 >= 4.5 else -1
+        return Command(command.thrust, (*command.body_rates[:2], side * 0.8))

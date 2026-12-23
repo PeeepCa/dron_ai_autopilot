@@ -9,10 +9,10 @@ An autopilot for a racing drone. The goal is the AI Grand Prix drone race. The s
 
 Please read these first.
 
-- The autopilot flies through gates only in our simulator. There it gets the **exact position** of the drone and the **map of the gates**.
+- The autopilot flies through gates only in our simulator. There the normal race gets the **exact position** of the drone and the **map of the gates**. The vision race gets neither (see [Flying by vision](#flying-by-vision)).
 - With the stand-in it gets no position. It **only holds the drone level**. The stand-in check tests the connection, timing and message format, not flying.
-- A gate detector finds gates in a camera picture, but **the controller does not use it**. There is **no state estimation** and no learned controller.
-- The camera pictures of our simulator are plain drawings of gates. IMU data has no noise.
+- **Flying by vision works in our simulator only.** Its sensor errors are our own assumptions. It is **not proven** with real cameras, with the official simulator or faster than 4 m/s. There is no learned controller.
+- Outside the vision race, the camera pictures of our simulator are plain drawings of gates and IMU data has no noise.
 - Some drone and course values are our own guesses (see [docs/DECISIONS.md](docs/DECISIONS.md)).
 - It is not tested with the official simulator and has never flown real hardware. The detector was tested on real racing photos, with limits (see [Gate detector](#gate-detector)).
 - **Windows is not set up and not tested.**
@@ -49,6 +49,8 @@ These commands are for Linux and the Jetson. The video commands have not been ru
 |---|---|
 | Race | `uv run python -m autopilot.race --seeds 3` |
 | Video | `uv run python -m autopilot.video --seed 0 --out /tmp/flight.mp4` |
+| Race by vision | `uv run python -m autopilot.race --vision --seeds 4` |
+| Video by vision | `uv run python -m autopilot.video --vision --seed 0 --out /tmp/vision.mp4` |
 | Check | `uv run python -m autopilot.dcl.check --seconds 60` |
 | Stand-in | `uv run python -m autopilot.dcl.standin --seconds 5 --seed 0` |
 | Benchmark | `uv run --extra batched python scripts/bench_rotorpy.py --drones 1024 --steps 200` |
@@ -58,10 +60,38 @@ These commands are for Linux and the Jetson. The video commands have not been ru
 | Tests | `uv run --extra dev pytest -q` |
 
 - **Race** flies seeds 0 to N-1. A seed fixes the course and small changes of mass, thrust and drag. A race fails if the drone hits a gate or the ground, or after 8 minutes of simulated time. It prints each failed seed and then `finished X/N`. The full acceptance run uses `--seeds 100` and takes much longer.
-- **Video** flies one race and saves the drone's camera view (640x360, 30 fps).
+- **Video** flies one race and saves the drone's camera view (640x360, 30 fps). With `--vision` it shows the gates the pilot found and its position error. The picture is the one the pilot looked at last, about 0.1 s older than the text.
 - **Check** starts the stand-in and the client together. It fails if camera frames are lost, too few frames arrive, or the command or heartbeat rate is wrong.
 - **Stand-in** runs alone and sends data to `127.0.0.1` (MAVLink to port 14550, camera to port 5600). At the end it prints one line of JSON. With no client, the command count is 0. Use `--help` to see how to change the host and ports.
 - **Benchmark** measures how fast many simulated drones run at once. It uses the GPU (CUDA) if there is one, else the CPU. The first run downloads torch, which is large.
+
+## Flying by vision
+
+The pilot gets only camera pictures, motion sensor data (accelerometer and gyro) and attitude. It gets no position, gate map or gate count.
+
+It finds whole and partly visible gates in each picture. It combines them with the motion data to estimate its own position and remember the gates. It picks the next gate ahead, and the same controller as in the normal race steers to it. If it knows no next gate, it turns left and right to look for one.
+
+The vision race adds these errors. The official documents give no figures, so **they are our assumptions**:
+
+- Accelerometer: constant error up to 0.2 m/s² per axis, noise 0.3 m/s². 1% of samples are corrupt (not a number, or anywhere within 150 m/s²).
+- Gyro: constant error up to 0.01 rad/s per axis, noise 0.02 rad/s.
+- Attitude: constant tilt and heading error up to 0.5 degrees per axis.
+- Pictures arrive 67 ms late. They have patterned backgrounds, random gate colours, blur, noise, changing brightness and JPEG compression.
+- For 1 s, starting 3 to 20 s into the race, no gate is visible.
+
+A vision race fails after 120 s of simulated time. For each seed it prints the result, the gates passed, the time and the position error. At the end it prints the share of finished races and the time per picture.
+
+The acceptance run passes if at least 95% of the races finish:
+
+```
+uv run python -m autopilot.race --vision --seeds 100
+```
+
+It takes about 30 minutes on 4 CPU cores. When tuning, add `--start 1000` to use other seeds, so that seeds 0 to 99 stay for acceptance.
+
+**Measured on Linux (x86_64): 100 of 100 races finished**, in about 28 s each (median). The largest position error in a race was 0.81 m (median) and 2.35 m at worst. The drone steers by gates it has just seen, so this error matters less than it looks. A race repeats exactly only with the same Python and package versions; tiny rounding differences can change a race.
+
+Flying by vision has not been run on the Jetson. Details: [specs/fly-by-vision.md](specs/fly-by-vision.md).
 
 ## Gate detector
 
@@ -105,5 +135,6 @@ After `wt-done.sh`, tick the task in `docs/TASKS.md` on `main` and commit.
 - [docs/GLOSSARY.md](docs/GLOSSARY.md): meaning of project words
 - [specs/foundation.md](specs/foundation.md): what this first batch must do
 - [specs/gate-vision.md](specs/gate-vision.md): what the gate detector batch must do
+- [specs/fly-by-vision.md](specs/fly-by-vision.md): what the flying by vision batch must do
 - [models/README.md](models/README.md): how the committed model was trained and its figures
 - [DISCLOSURE.md](DISCLOSURE.md): AI tools and open-source software used
