@@ -6,7 +6,7 @@ Fly our simulated courses by vision about a third quicker than now, with the sam
 
 ## Constraints
 
-- Everything in the earlier specs still holds. Without the new options every race, video and check gives the same results as before.
+- Everything in the earlier specs still holds. Without the new options every race, video and check gives the same results as before, except for steeply rolled images (D71).
 - The speed is an option, from 2 to 8 m/s. The present 4 m/s stays the default. The steepest tilt grows with the speed: 35 degrees at 4 m/s, 55 at 8.
 - The method stays the same: the present controller, estimator and detector model, with a higher speed. No learned controller in this batch, because the trial did not need one.
 - At a chosen speed, the images are blurred by the drone's own turning, for an exposure time of 10 ms. This is our assumption; it is long for a racing camera, so it is on the hard side.
