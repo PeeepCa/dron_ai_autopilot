@@ -74,3 +74,4 @@ One line per architecture decision, newest last, written by the architect on mai
 - D66 (2026-12-23): assumption: an exposure time of 10 ms when flying at a chosen speed | why: the official documents give none; faster turns blur real images, and the old random blur does not depend on motion | tasks: T47, T48
 - D67 (2026-12-23): the GPU detector uses ONNX Runtime | why: it runs our model file as it is and was within 2 ms of PyTorch, which needs converted weights; OpenCV from PyPI has no CUDA | tasks: T46
 - D68 (2026-12-23): 6 m/s is the limit to reach through the flight controllers | why: in the trial 8 m/s failed there 2 times in 9 and was hardly quicker | tasks: T50
+- D69 (2026-12-23): motion blur uses one shift for the whole image, from its centre, so rolling about the camera axis is not blurred | why: simple and cheap, and turning about pitch and yaw moves the picture most | tasks: T47
