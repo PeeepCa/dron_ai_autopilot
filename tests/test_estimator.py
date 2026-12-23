@@ -299,3 +299,15 @@ def test_a_gate_hidden_behind_a_nearer_one_is_kept():
     hover.images(20, nearer, behind)
     hover.images(20, nearer)
     assert len(hover.near(behind)) == 1
+
+
+def test_an_old_copy_of_a_gate_is_forgotten():
+    # Race 1093: two known gates came to within 1 m, and the drone flew to the one not seen any more.
+    hover = Hover()
+    old = np.array([8.0, 0.0, -1.5])
+    hover.images(20, old)
+    for side in np.linspace(3.5, 1.2, 60):
+        hover.images(1, old + (0.0, side, 0.0))
+    hover.images(20, old + (0.0, 1.2, 0.0))
+    (gate,) = hover.estimator.gates
+    assert np.allclose(gate.center, old + (0.0, 1.2, 0.0), atol=0.3)
