@@ -319,6 +319,6 @@ def test_a_barely_seen_false_gate_does_not_replace_a_proven_one():
     target = np.array([2.0, 0.0, -0.5])
     hover.images(60, target)
     hover.images(10)
-    for beyond in np.linspace(3.3, 2.5, 4):
+    for beyond in (3.3, 2.7, 2.4):
         hover.images(1, target + (beyond, 0.0, 0.0))
     assert len(hover.near(target)) == 1
