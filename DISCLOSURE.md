@@ -18,11 +18,20 @@ These are the direct dependencies. Versions are from `uv.lock`. Licences are fro
 | pymavlink | 2.4.50 | MAVLink messages | LGPLv3; its licence file puts generated message code under MIT |
 | opencv-python-headless | 4.11.0.86 | images and video | Apache 2.0; the package files are MIT and include third-party licences |
 | pytest (extra `dev`) | 9.2.0 | tests | MIT |
-| torch (extra `batched`) | 2.14.1 (Python 3.10), 2.16.0 (3.11 and newer) | batched simulation | Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib |
+| torch (extras `batched` and `train`) | 2.14.1 (Python 3.10), 2.16.0 (3.11 and newer) | batched simulation and training | Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib |
 | torchdiffeq (extra `batched`) | 0.2.5 | batched simulation | MIT |
 | roma (extra `batched`) | 1.8.1 | batched simulation | BSD-3-Clause |
+| onnx (extra `train`) | 1.23.2 (Python 3.10), 1.24.0 (3.11 and newer) | export of the trained model | Apache-2.0 |
 
-On the Jetson, torch comes from NVIDIA and numpy is 1.26.1, so those versions differ from this table. The Jetson setup is not yet tested.
+On the Jetson (JetPack 7.2, Python 3.12), torch is the standard PyPI package (2.16.0+cu132).
+
+## Training data
+
+The gate detector is trained on images made by our own code and on real racing images from this dataset:
+
+- "Race Against the Machine: A Fully-annotated, Open-design Dataset of Autonomous and Piloted High-speed Flight" by TII Racing, [github.com/tii-racing/drone-racing-dataset](https://github.com/tii-racing/drone-racing-dataset), licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- We changed the images for training: lens distortion removed, resized, recoloured and mirrored.
+- No image of the dataset is in this repository.
 
 ## Other sources
 
