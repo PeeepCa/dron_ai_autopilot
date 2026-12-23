@@ -103,7 +103,7 @@ uv run python -m autopilot.race --vision --seeds 100
 
 It takes about 30 minutes on 4 CPU cores. When tuning, add `--start 1000` to use other seeds, so that seeds 0 to 99 stay for acceptance.
 
-**Measured on Linux (x86_64) at 4 m/s: 100 of 100 races finished**, in about 28 s each (median). This was before steeply rolled pictures were turned upright; since then, 20 of 20 races finished (seeds 0 to 19). From the run of 100: The largest position error in a race was 0.81 m (median) and 2.35 m at worst. The drone steers by gates it has just seen, so this error matters less than it looks. A race repeats exactly only with the same Python and package versions; tiny rounding differences can change a race.
+**Measured on Linux (x86_64) at 4 m/s: 100 of 100 races finished**, in about 28 s each (median). This was before steeply rolled pictures were turned upright; since then, 20 of 20 races finished (seeds 0 to 19). From the run of 100: the largest position error in a race was 0.81 m (median) and 2.35 m at worst. The drone steers by gates it has just seen, so this error matters less than it looks. A race repeats exactly only with the same Python and package versions; tiny rounding differences can change a race.
 
 With `--seeds 1`, the vision race uses all cores for the detector, so its time per picture shows what the computer can do. Several races share the cores.
 
@@ -115,7 +115,7 @@ Details: [specs/fly-by-vision.md](specs/fly-by-vision.md).
 - `--gpu` runs the detector with CUDA. It needs `--vision`, the extra `gpu` and Python 3.11 or newer, on Linux. If CUDA cannot be used, the program stops with an error. It was tried only on the Jetson.
 - Both options work with `autopilot.race` and `autopilot.fc.race`. The video has `--speed` only.
 
-**Measured on a 4-core Linux PC (2026-12-23):** `uv run python -m autopilot.race --vision --speed 8 --seeds 100` finished **99 of 100** races, in 18.3 s on average (at 4 m/s about 27.5 s).
+**Measured on a 4-core Linux PC (2026-12-23):** `uv run python -m autopilot.race --vision --speed 8 --seeds 100` finished **99 of 100** races, in 18.3 s on average (at 4 m/s about 28 s).
 
 Through the flight controllers (seeds 0 to 9, `autopilot.fc.race --vision --speed V`):
 
