@@ -1,10 +1,13 @@
+from types import SimpleNamespace
+
 import cv2
 import numpy as np
 import pytest
 
-from autopilot import camera, race, video
+from autopilot import camera, pilot, race, video
 from autopilot.course import OPENING, random_course
 from autopilot.sim.rotorpy_link import RotorpyLink
+from autopilot.types import ExactState, Observation
 from autopilot.vision.detector import Detection, Detector
 from autopilot.vision.pose import locate
 
@@ -251,3 +254,164 @@ def test_committed_model_finds_a_near_gate_in_a_frame_of_seed_0():
     errors = [np.linalg.norm(d.corners - corners, axis=1).max() for d in Detector()(image)]
 
     assert min(errors, default=np.inf) <= 4
+
+
+# A made-up flight by vision: 41 physics steps, an image on every 4th, each 8 steps late.
+# Image j is flat gray, and its one found gate stands at one of three places.
+STEPS = 40
+PLAIN_PIXEL = (350, 10)  # (row, column) that no mark or text reaches
+PARTIALS = (  # three corners (TL, TR, BR) and two (BL, BR)
+    (np.array([0, 1, 2]), np.array([(40.0, 200), (130, 200), (130, 290)]), np.array((85.0, 245))),
+    (np.array([3, 2]), np.array([(520.0, 330), (600, 330)]), np.array((560.0, 290))))
+
+
+def shade(index):
+    return 40 + 8 * index
+
+
+def gate_corners(index):
+    return (200 + 100 * (index % 3), 220) + 60 * _SQUARE
+
+
+def has_mark(frame, index, point):
+    return marked(frame, np.full_like(frame, shade(index)), np.asarray(point))
+
+
+class StandIn:
+    """Detector whose raw output is only the number of the image it was given."""
+
+    def raw(self, frame):
+        assert (frame == frame[0, 0]).all(), "the pilot got a drawn-on image"
+        return (int(frame[0, 0, 0]) - shade(0)) // 8
+
+    def __call__(self, frame):
+        return pilot.decode(self.raw(frame))
+
+
+def film_by_vision(tmp_path, monkeypatch, reason, argv=()):
+    """Run `video.main --vision` over the made-up flight.
+
+    Returns the exit code, the written frames, the texts put on each and the writer's fps.
+    """
+    frames, texts, fps = [], [], []
+    put_text = cv2.putText
+
+    class Writer:
+        def __init__(self, path, fourcc, rate, size):
+            fps.append(rate)
+
+        def isOpened(self):
+            return True
+
+        def write(self, image):
+            frames.append(image.copy())
+
+        def release(self):
+            pass
+
+    def spy(image, text, *args, **kwargs):
+        texts.append((len(frames), text))
+        return put_text(image, text, *args, **kwargs)
+
+    def fly_by_vision(seed, detector=None, on_step=None):
+        start = random_course(seed).start
+        flyer = pilot.VisionPilot(detector if detector is not None else StandIn())
+        level, still = np.array((1.0, 0, 0, 0)), np.zeros(3)
+        images = []
+        for step in range(STEPS + 1):
+            now, image = step / 120, None
+            if step % 4 == 0:
+                image = np.full((360, 640, 3), shade(len(images)), np.uint8)
+                images.append(image)
+            late = (step - 8) // 4
+            sensed = Observation(
+                now, still, np.array((0, 0, -9.81)), level,
+                frame=images[late] if late >= 0 else None,
+                frame_time=4 * late / 120 if late >= 0 else None)
+            flyer.sense(sensed)
+            # The true position is this far from where the pilot believes it is.
+            true = flyer.estimator.now()[0] + start + (0, 0.42 + 0.01 * step, 0)
+            velocity = (5 + 0.1 * step) * np.array((0.6, 0.8, 0))
+            obs = Observation(now, still, sensed.accel, level,
+                              exact=ExactState(true, velocity))
+            on_step(obs, SimpleNamespace(next_gate=1 + step // 8, finished=False), flyer, image)
+            if step % 2 == 0:
+                flyer.step(sensed)
+        return race.VisionResult(seed, reason, 7, STEPS / 120, 0.9, 0.5, 5.0)
+
+    monkeypatch.setattr(pilot, "decode", lambda index: [Detection(gate_corners(index), 0.73)])
+    monkeypatch.setattr(pilot, "partial", lambda raw, full: list(PARTIALS))
+    monkeypatch.setattr(race, "fly_by_vision", fly_by_vision)
+    monkeypatch.setattr(cv2, "VideoWriter", Writer)
+    monkeypatch.setattr(cv2, "putText", spy)
+    with pytest.raises(SystemExit) as stop:
+        video.main(["--vision", "--seed", "0", "--out", str(tmp_path / "vision.mp4"), *argv],
+                   detector=StandIn())
+    return stop.value.code, frames, texts, fps
+
+
+def test_vision_films_each_image_with_what_the_pilot_saw_on_the_one_it_looked_at(
+        tmp_path, monkeypatch, capsys):
+    code, frames, texts, fps = film_by_vision(tmp_path, monkeypatch, "finished")
+
+    assert not code
+    assert fps == [30]
+    assert len(frames) == 11  # one for each image drawn
+    # When image j is drawn, the newest one the pilot has looked at is j - 3.
+    for drawn in range(3, 11):
+        frame, seen = frames[drawn], drawn - 3
+        assert abs(int(frame[PLAIN_PIXEL][0]) - shade(seen)) <= 2, "not the looked-at image"
+        for corner in gate_corners(seen):
+            assert has_mark(frame, seen, corner)
+        for start, end in zip(gate_corners(seen), np.roll(gate_corners(seen), -1, axis=0)):
+            assert has_mark(frame, seen, (start + end) / 2)
+        # No outline where the gates of the neighbouring images stand (their lower corners).
+        for other in (seen + 1, seen + 2):
+            for corner in gate_corners(other)[2:]:
+                if not np.isin(corner[0], gate_corners(seen)[:, 0]):
+                    assert not has_mark(frame, seen, corner)
+        for _, points, _ in PARTIALS:
+            for point in points:
+                assert has_mark(frame, seen, point)
+
+        # The three corners are not joined the way a found gate's are: compare with a thin
+        # closed outline with a ring at each corner.
+        area = np.s_[190:301, 30:141]
+        outline = np.zeros(frame.shape[:2], np.uint8)
+        points = PARTIALS[0][1].astype(np.int32)
+        cv2.polylines(outline, [points], True, 255, 1, cv2.LINE_AA)
+        for point in points:
+            cv2.circle(outline, point.tolist(), 3, 255, 1, cv2.LINE_AA)
+        drawn_there = np.abs(frame[area].astype(int) - shade(seen)).max(axis=2) > 60
+        assert (drawn_there ^ (outline[area] > 60)).sum() > 30, "a partial looks like a gate"
+
+    for k in range(11):
+        step = 4 * k
+        written = {text for index, text in texts if index == k}
+        assert {f"time {step / 120:.2f} s", f"speed {5 + 0.1 * step:.1f} m/s",
+                f"gate {2 + step // 8}/10",
+                f"position error {0.42 + 0.01 * step:.2f} m"} <= written
+    printed = capsys.readouterr().out
+    for part in ("finished", "11 frames", str(tmp_path / "vision.mp4")):
+        assert part in printed
+
+
+def test_vision_flight_that_does_not_finish_exits_1(tmp_path, monkeypatch, capsys):
+    code = film_by_vision(tmp_path, monkeypatch, "gate hit")[0]
+
+    assert code == 1
+    assert "gate hit" in capsys.readouterr().out
+
+
+def test_vision_with_detect_is_a_usage_error(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(race, "fly_by_vision", lambda *args, **kwargs: pytest.fail("flew"))
+    monkeypatch.setattr(race, "fly", lambda *args, **kwargs: pytest.fail("flew"))
+
+    with pytest.raises(SystemExit) as stop:
+        video.main(["--vision", "--detect", "--seed", "0", "--out", str(tmp_path / "no.mp4")],
+                   detector=StandIn())
+
+    assert stop.value.code == 2
+    error = capsys.readouterr().err
+    assert "unrecognized" not in error
+    assert "--vision" in error.splitlines()[-1] and "--detect" in error.splitlines()[-1]
