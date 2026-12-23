@@ -2,6 +2,7 @@ import dataclasses
 from collections import deque
 
 import numpy as np
+import pytest
 from scipy.spatial.transform import Rotation
 
 from autopilot.camera import HEIGHT, WIDTH, project
@@ -195,3 +196,18 @@ def test_nan_samples_never_give_a_non_finite_command():
         assert np.isfinite(flight.command.thrust)
         assert np.isfinite(flight.command.body_rates).all()
     assert np.isfinite(flight.pilot.estimator.now()).all()
+
+
+@pytest.mark.parametrize("options, degrees", [({}, 35), ({"speed": 6.0}, 45), ({"speed": 8.0}, 55)])
+def test_the_speed_sets_how_steeply_the_pilot_sets_off(options, degrees):
+    camera = StandIn()
+    pilot = VisionPilot(camera, tilt_gain=1.0, **options)
+    at_rest = RotorpyLink(START, 0.0).observe()
+    frame = camera.picture((Gate(np.array([9.0, 0.0, -2.0]), 0.0),), START, at_rest.attitude)
+    # A drone held still and level that sees the gate ahead again and again.
+    for k in range(30):
+        obs = dataclasses.replace(at_rest, time=k / 30, accel=np.array([0.0, 0.0, -9.81]),
+                                  frame=frame, frame_time=k / 30, exact=None)
+        pilot.sense(obs)
+        command = pilot.step(obs)
+    assert np.degrees(command.body_rates[1]) == pytest.approx(-degrees, abs=0.5)

@@ -5,6 +5,7 @@ import sys
 import time
 from concurrent.futures import Future
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -135,8 +136,8 @@ class FakePilot:
     thrust = 0.25
     image_seconds = 0.0
 
-    def __init__(self, detector=None):
-        self.detector = detector
+    def __init__(self, detector=None, tilt_gain=10.0, speed=4.0):
+        self.detector, self.speed = detector, speed
         self.found, self.partials = [], []
         self.estimator = self
         self.sensed, self.stepped = [], []
@@ -157,7 +158,7 @@ class FakePilot:
         return Command(self.thrust, (0.0, 0.0, 0.0))
 
 
-def by_vision(monkeypatch, seed=0, limit=1.0, pilot=FakePilot, detector=None):
+def by_vision(monkeypatch, seed=0, limit=1.0, pilot=FakePilot, detector=None, **options):
     """A flight by vision: its result, the pilot and what on_step saw."""
     monkeypatch.setattr(race, "VisionPilot", pilot)
     monkeypatch.setattr(race, "VISION_TIME_LIMIT", limit)
@@ -167,7 +168,7 @@ def by_vision(monkeypatch, seed=0, limit=1.0, pilot=FakePilot, detector=None):
         seen.append((obs, image))
         pilots.append(pilot)
 
-    result = race.fly_by_vision(seed, detector=detector, on_step=on_step)
+    result = race.fly_by_vision(seed, detector=detector, on_step=on_step, **options)
     assert all(p is pilots[0] for p in pilots)
     return result, pilots[0], seen
 
@@ -240,9 +241,9 @@ def test_images_have_no_gates_while_they_are_hidden(monkeypatch):
             return 0.2 <= time < 0.4
 
     class Watched(race.Scenery):
-        def __init__(self, seed):
+        def __init__(self, seed, exposure=0.0):
             seeds.append(seed)
-            super().__init__(seed)
+            super().__init__(seed, exposure)
 
         def draw(self, gates, position, attitude):
             draws.append((len(gates), np.array(position)))
@@ -308,14 +309,17 @@ def command_line(monkeypatch, capsys, argv):
     return stop.value.code or 0, capsys.readouterr().out.strip().splitlines()
 
 
-def vision_results(monkeypatch, failed=(), image_ms=lambda seed: 12.0):
+def vision_results(monkeypatch, failed=(), image_ms=lambda seed: 12.0,
+                   times=lambda seed: 26.4, options=None):
     """Fake `fly_by_vision`; returns the seeds it was asked to fly."""
     flown = []
 
-    def fake(seed, detector=None, on_step=None):
+    def fake(seed, detector=None, on_step=None, speed=None):
         flown.append(seed)
+        if options is not None:
+            options.append((speed, detector))
         reason = "gate hit" if seed in failed else "finished"
-        return race.VisionResult(seed=seed, reason=reason, gates=7, time=26.4,
+        return race.VisionResult(seed=seed, reason=reason, gates=7, time=times(seed),
                                  worst_error=1.43, last_error=0.58,
                                  image_ms=image_ms(seed))
 
@@ -403,3 +407,92 @@ def test_exact_race_output_and_exit_code_stay(monkeypatch, capsys, options, seed
     # 19 of 20 is not enough without --vision.
     assert code == 1
     assert lines == [f"seed {bad}: ground hit", "finished 19/20"]
+
+
+@pytest.mark.parametrize("options, speed, exposure", [
+    ({}, 4.0, 0.0), ({"speed": None}, 4.0, 0.0),
+    ({"speed": 4.0}, 4.0, 0.01), ({"speed": 8.0}, 8.0, 0.01),
+])
+def test_a_chosen_speed_reaches_the_pilot_and_blurs_the_images(
+        monkeypatch, options, speed, exposure):
+    exposures = []
+
+    class Watched(race.Scenery):
+        def __init__(self, seed, exposure=0.0):
+            exposures.append(exposure)
+            super().__init__(seed, exposure)
+
+    monkeypatch.setattr(race, "Scenery", Watched)
+    _, pilot, _ = by_vision(monkeypatch, limit=0.1, **options)
+    assert (pilot.speed, exposures) == (speed, [exposure])
+
+
+@pytest.mark.parametrize("argv, speed", [
+    ([], None), (["--speed", "2"], 2.0), (["--speed", "8"], 8.0),
+])
+def test_the_speed_and_the_average_time_of_the_finished_races(monkeypatch, capsys, argv, speed):
+    options = []
+    vision_results(monkeypatch, failed=(1,), options=options,
+                   times=lambda seed: (20.0, 5.0, 23.0)[seed])
+    _, lines = command_line(monkeypatch, capsys, ["--vision", "--seeds", "3", *argv])
+    assert options == [(speed, None)] * 3
+    assert lines[-1].startswith("finished 2/3, 12.0 ms per image")
+    if speed is None:
+        assert "average" not in lines[-1]
+    else:
+        assert lines[-1].endswith(", 21.5 s on average")
+
+
+def usage_error(monkeypatch, capsys, argv, option):
+    """`main(argv)` refuses the value or use of a known option and flies nothing."""
+    flown = vision_results(monkeypatch)
+    monkeypatch.setattr(race, "fly", lambda seed: flown.append(seed))
+    monkeypatch.setattr(race, "ProcessPoolExecutor", InlinePool)
+    with pytest.raises(SystemExit) as stop:
+        race.main(["--seeds", "1", *argv])
+    error = capsys.readouterr().err
+    assert stop.value.code == 2 and not flown
+    assert option in error and "unrecognized" not in error
+
+
+@pytest.mark.parametrize("speed", ["1.9", "8.1", "nan"])
+def test_a_speed_outside_2_to_8_is_a_usage_error(monkeypatch, capsys, speed):
+    usage_error(monkeypatch, capsys, ["--vision", "--speed", speed], "--speed")
+
+
+@pytest.mark.parametrize("option", [["--speed", "6"], ["--gpu"]])
+def test_speed_and_gpu_need_vision(monkeypatch, capsys, option):
+    usage_error(monkeypatch, capsys, option, option[0])
+
+
+def test_gpu_gives_the_flights_a_gpu_detector_made_in_the_worker(monkeypatch, capsys):
+    sessions, early, options = [], [], []
+
+    class Session:
+        def __init__(self, path, providers):
+            sessions.append(providers)
+
+        def get_providers(self):
+            return ["CUDAExecutionProvider"]
+
+    class Pool(InlinePool):
+        def __init__(self, *args, **kwargs):
+            early.extend(sessions)
+            super().__init__(*args, **kwargs)
+
+    runtime = SimpleNamespace(preload_dlls=lambda: None, InferenceSession=Session)
+    monkeypatch.setitem(sys.modules, "onnxruntime", runtime)
+    for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
+        monkeypatch.setenv(name, "1")
+    threads = cv2.getNumThreads()
+    vision_results(monkeypatch, options=options)
+    monkeypatch.setattr(race, "ProcessPoolExecutor", Pool)
+    try:
+        with pytest.raises(SystemExit) as stop:
+            race.main(["--vision", "--gpu", "--seeds", "2"])
+    finally:
+        cv2.setNumThreads(threads)
+    assert not stop.value.code
+    assert len(options) == 2
+    assert all(detector.gpu for _, detector in options)
+    assert sessions and not early, "the detector belongs to the worker, not the parent"

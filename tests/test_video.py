@@ -288,7 +288,7 @@ class StandIn:
         return pilot.decode(self.raw(frame))
 
 
-def film_by_vision(tmp_path, monkeypatch, reason, argv=()):
+def film_by_vision(tmp_path, monkeypatch, reason, argv=(), speeds=None):
     """Run `video.main --vision` over the made-up flight.
 
     Returns the exit code, the written frames, the texts put on each and the writer's fps.
@@ -313,7 +313,9 @@ def film_by_vision(tmp_path, monkeypatch, reason, argv=()):
         texts.append((len(frames), text))
         return put_text(image, text, *args, **kwargs)
 
-    def fly_by_vision(seed, detector=None, on_step=None):
+    def fly_by_vision(seed, detector=None, on_step=None, speed=None):
+        if speeds is not None:
+            speeds.append(speed)
         start = random_course(seed).start
         flyer = pilot.VisionPilot(detector if detector is not None else StandIn())
         level, still = np.array((1.0, 0, 0, 0)), np.zeros(3)
@@ -415,3 +417,28 @@ def test_vision_with_detect_is_a_usage_error(tmp_path, monkeypatch, capsys):
     error = capsys.readouterr().err
     assert "unrecognized" not in error
     assert "--vision" in error.splitlines()[-1] and "--detect" in error.splitlines()[-1]
+
+
+@pytest.mark.parametrize("argv, speed", [
+    ([], None), (["--speed", "2"], 2.0), (["--speed", "8"], 8.0),
+])
+def test_vision_video_flies_at_the_chosen_speed(tmp_path, monkeypatch, argv, speed):
+    speeds = []
+    film_by_vision(tmp_path, monkeypatch, "finished", argv, speeds)
+    assert speeds == [speed]
+
+
+@pytest.mark.parametrize("argv", [
+    ["--speed", "6"], ["--detect", "--speed", "6"],
+    ["--vision", "--speed", "1.9"], ["--vision", "--speed", "8.1"], ["--vision", "--speed", "nan"],
+])
+def test_speed_without_vision_or_outside_2_to_8_is_a_usage_error(
+        tmp_path, monkeypatch, capsys, argv):
+    for name in ("fly", "fly_by_vision"):
+        monkeypatch.setattr(race, name, lambda *a, **k: pytest.fail("flew"))
+    path = tmp_path / "no.mp4"
+    with pytest.raises(SystemExit) as stop:
+        video.main(["--seed", "0", "--out", str(path), *argv], detector=StandIn())
+    error = capsys.readouterr().err
+    assert stop.value.code == 2 and not path.exists()
+    assert "--speed" in error and "unrecognized" not in error
