@@ -10,15 +10,16 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from autopilot.controller import Controller
+from autopilot.controller import CRUISE, Controller
 from autopilot.course import DRONE_RADIUS, Tracker, random_course
 from autopilot.fc import ardupilot, betaflight
 from autopilot.fc.attitude import GyroAttitude
 from autopilot.pilot import VisionPilot
-from autopilot.race import TIME_LIMIT, VISION_TIME_LIMIT, Result, VisionResult, _end
+from autopilot.race import EXPOSURE, TIME_LIMIT, VISION_TIME_LIMIT, Result, VisionResult, _end
 from autopilot.sim.motor_link import MotorLink
 from autopilot.sim.scenery import Scenery
 from autopilot.types import Command
+from autopilot.vision.detector import Detector
 
 BOARDS = {"ardupilot": ardupilot.ArduPilot, "betaflight": betaflight.Betaflight}
 PROGRAMS = {"ardupilot": ardupilot, "betaflight": betaflight}
@@ -32,7 +33,7 @@ LIFT_SAMPLES = 3  # in a row
 CUT_TIME = 15.0  # s to come down after the commands stop
 
 
-def fly(fc, seed, vision=False, cut=None):
+def fly(fc, seed, vision=False, cut=None, speed=None, detector=None):
     """One race; with `cut`, commands stop then and the drone has to come down."""
     course = random_course(seed)
     physics_seed = int(np.random.SeedSequence([seed, 1]).generate_state(1)[0])
@@ -40,8 +41,10 @@ def fly(fc, seed, vision=False, cut=None):
                      sensor_seed=seed if vision else None)
     tracker = Tracker(course)
     if vision:
-        pilot = VisionPilot(tilt_gain=TILT_GAINS[fc])
-        scenery, own_attitude = Scenery(seed), GyroAttitude()
+        pilot = VisionPilot(detector, tilt_gain=TILT_GAINS[fc],
+                            speed=CRUISE if speed is None else speed)
+        scenery = Scenery(seed, 0.0 if speed is None else EXPOSURE)
+        own_attitude = GyroAttitude()
         to_world = Rotation.from_euler("z", course.start_yaw)
     else:
         controller = Controller(course, tilt_gain=TILT_GAINS[fc])
@@ -119,6 +122,8 @@ def main(argv=None):
     parser.add_argument("--start", type=int, default=0, help="the first seed")
     parser.add_argument("--vision", action="store_true", help="fly by images and motion samples")
     parser.add_argument("--cut", type=float, help="stop all commands after S seconds")
+    parser.add_argument("--speed", type=float, help="top speed in m/s, 2 to 8, with 10 ms exposure")
+    parser.add_argument("--gpu", action="store_true", help="run the detector with CUDA")
     args = parser.parse_args(argv)
     if args.seeds < 1:
         parser.error("--seeds must be at least 1")
@@ -126,6 +131,10 @@ def main(argv=None):
         parser.error("--start must be at least 0")
     if args.cut is not None and not 0 < args.cut < np.inf:
         parser.error("--cut must be a finite number above 0")
+    if args.speed is not None and not (args.vision and 2 <= args.speed <= 8):
+        parser.error("--speed needs --vision and must be from 2 to 8")
+    if args.gpu and not args.vision:
+        parser.error("--gpu needs --vision")
     program = PROGRAMS[args.fc].PROGRAM
     if not program.exists():
         sys.exit(f"{program} not found: build it with scripts/build_fc.sh")
@@ -133,10 +142,14 @@ def main(argv=None):
         cv2.setNumThreads(1)  # the program and another race need cores too
 
     goal = "finished" if args.cut is None else "down"
-    passed, image_times = 0, []
+    detector = Detector(gpu=True) if args.gpu else None
+    passed, image_times, times = 0, [], []
     for seed in range(args.start, args.start + args.seeds):
-        result = fly(args.fc, seed, vision=args.vision, cut=args.cut)
+        result = fly(args.fc, seed, vision=args.vision, cut=args.cut,
+                     speed=args.speed, detector=detector)
         passed += result.reason == goal
+        if result.reason == "finished":
+            times.append(result.time)
         if args.vision:
             image_times.append(result.image_ms)
             print(f"seed {result.seed}: {result.reason}, {result.gates} gates, "
@@ -149,6 +162,8 @@ def main(argv=None):
     summary = f"{goal} {passed}/{args.seeds}"
     if args.vision:
         summary += f", {np.median(image_times):.1f} ms per image"
+    if args.speed is not None and times:
+        summary += f", {np.mean(times):.1f} s on average"
     print(summary)
     needed = 90 if args.vision and args.cut is None else 100  # percent
     sys.exit(100 * passed < needed * args.seeds)

@@ -16,7 +16,8 @@ K_CROSS = 1.5  # 1/s, cross-track error to velocity
 K_VEL = 4.0  # 1/s
 K_INT = 3.0  # 1/s^2
 MAX_INT = np.array([1.5, 1.5, 4.0])  # m/s^2
-MAX_TILT = np.radians(35)
+TILT_SPEEDS = (4.0, 8.0)  # m/s
+MAX_TILTS = (35.0, 55.0)  # degrees, at those speeds
 K_TILT = 10.0  # 1/s, attitude gain about forward and right
 K_YAW = 3.0  # 1/s, about down
 MAX_RATE = np.array([6.0, 6.0, 2.0])  # rad/s
@@ -25,7 +26,9 @@ MAX_RATE = np.array([6.0, 6.0, 2.0])  # rad/s
 class Controller:
     """Flies the course's gates in order; without exact state it only holds level."""
 
-    def __init__(self, course, tilt_gain=K_TILT):
+    def __init__(self, course, tilt_gain=K_TILT, speed=CRUISE):
+        self.speed = speed
+        self.max_tilt = np.radians(np.interp(speed, TILT_SPEEDS, MAX_TILTS))
         self.k_att = np.array([tilt_gain, tilt_gain, K_YAW])
         self.gates = course.gates
         self.next_gate = 0
@@ -50,7 +53,7 @@ class Controller:
         force = accel - [0.0, 0.0, G]
         force[2] = min(force[2], -0.4 * G)
         side = np.linalg.norm(force[:2])
-        limit = -force[2] * np.tan(MAX_TILT)
+        limit = -force[2] * np.tan(self.max_tilt)
         if side > limit:
             force[:2] *= limit / side
         thrust = -force @ attitude[:, 2] / G * HOVER_THRUST
@@ -72,18 +75,18 @@ class Controller:
                 break
             self.next_gate += 1
 
-        speed = CRUISE
+        speed = self.speed
         if self.next_gate > last:
-            speed = np.clip(HOLD - along, -CRUISE, CRUISE)
+            speed = np.clip(HOLD - along, -self.speed, self.speed)
         elif along < 0:
             # Slow down if the gate comes up before the drone is lined up.
             off = np.linalg.norm(cross)
             if off > 0.2:
-                speed = np.clip(-along / off, MIN_SPEED, CRUISE)
+                speed = np.clip(-along / off, MIN_SPEED, self.speed)
         velocity = speed * axis - K_CROSS * cross
         size = np.linalg.norm(velocity)
-        if size > CRUISE:
-            velocity *= CRUISE / size
+        if size > self.speed:
+            velocity *= self.speed / size
         return velocity
 
     def _rates(self, attitude, down, heading):
