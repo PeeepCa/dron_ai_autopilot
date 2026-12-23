@@ -154,7 +154,12 @@ class Estimator:
             gate = self.gates[index]
             if gate.passed:
                 continue
-            forget = gate.seen < 6 and frame_time - gate.last_seen > 1
+            # Gates never stand within 3 m of each other: an older one there is a stale copy.
+            forget = (gate.seen < 6 and frame_time - gate.last_seen > 1) or any(
+                other.last_seen > gate.last_seen + 0.3
+                and np.linalg.norm(self._x[_gate(i)] - self._x[_gate(index)]) < 3
+                for i, other in enumerate(self.gates)
+            )
             # Only an image that shows some gate can tell that another one is not there.
             if not forget and sightings:
                 if axes is None:
