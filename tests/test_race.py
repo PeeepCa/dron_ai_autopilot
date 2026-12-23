@@ -1,4 +1,5 @@
 import dataclasses
+import os
 import subprocess
 import sys
 import time
@@ -358,6 +359,33 @@ def test_vision_workers_use_one_opencv_thread(monkeypatch, capsys):
     finally:
         cv2.setNumThreads(before)
     assert threads == [1, 1]
+
+
+@pytest.mark.parametrize("seeds", [1, 2])
+def test_only_several_vision_races_are_limited_to_one_thread(monkeypatch, capsys, seeds):
+    names = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS")
+    for name in names:
+        # Set first, so that whatever main leaves there is removed after the test.
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    seen = []
+
+    def threads(seed):
+        seen.append((cv2.getNumThreads(), *(os.environ.get(name) for name in names)))
+        return 12.0
+
+    vision_results(monkeypatch, image_ms=threads)
+    before = cv2.getNumThreads()
+    cv2.setNumThreads(4)
+    try:
+        command_line(monkeypatch, capsys, ["--vision", "--seeds", str(seeds)])
+    finally:
+        cv2.setNumThreads(before)
+    if seeds == 1:
+        (opencv, *blas), = seen
+        assert opencv > 1 and "1" not in blas, seen
+    else:
+        assert seen == [(1, "1", "1")] * seeds
 
 
 @pytest.mark.parametrize("options, seeds", [([], range(20)), (["--start", "5"], range(5, 25))])
