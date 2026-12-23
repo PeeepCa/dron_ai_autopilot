@@ -93,7 +93,11 @@ class Detector:
     def __init__(self, path=MODEL):
         self.net = cv2.dnn.readNetFromONNX(str(path))
 
-    def __call__(self, image):
+    def raw(self, image):
+        """The network's output (20, 96, 160) for one frame."""
         padded = cv2.copyMakeBorder(image, 0, SIZE[0] - camera.HEIGHT, 0, 0, cv2.BORDER_CONSTANT)
         self.net.setInput(cv2.dnn.blobFromImage(padded, 1 / 255))
-        return decode(self.net.forward()[0])
+        return self.net.forward()[0]
+
+    def __call__(self, image):
+        return decode(self.raw(image))
