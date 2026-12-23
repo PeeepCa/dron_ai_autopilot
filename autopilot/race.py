@@ -122,6 +122,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.seeds < 1:
         parser.error("--seeds must be at least 1")
+    if args.start < 0:
+        parser.error("--start must be at least 0")
     workers = {}
     if args.vision:
         # The races share the cores, so each worker gets one BLAS and one OpenCV thread.
