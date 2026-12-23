@@ -106,23 +106,10 @@ def record(seed, path, detector=None):
     return result, frames
 
 
-class _LastLooked:
-    """The detector, remembering the image it was last given."""
-
-    def __init__(self, detector):
-        self.detector = detector
-        self.frame = None
-
-    def raw(self, frame):
-        self.frame = frame
-        return self.detector.raw(frame)
-
-
 def record_vision(seed, path, detector=None, speed=None):
     """Fly one race by vision into an MP4; returns its race.VisionResult and the frame count."""
     writer = _writer(path)
     course = random_course(seed)
-    looked = _LastLooked(detector or Detector())
     drawn = deque()  # (image, attitude), from the one last looked at on
     frames = 0
 
@@ -131,12 +118,12 @@ def record_vision(seed, path, detector=None, speed=None):
         if image is None:
             return
         drawn.append((image, obs.attitude))
-        if looked.frame is None:
+        if pilot.looked is None:
             shown = image.copy()
         else:
-            while drawn[0][0] is not looked.frame:
+            while drawn[0][0] is not pilot.looked:
                 drawn.popleft()
-            shown = looked.frame.copy()
+            shown = pilot.looked.copy()
             _mark_partials(shown, pilot.partials)
             _mark(shown, pilot.found, drawn[0][1], VISION_TEXT_AREA)
         error = np.linalg.norm(pilot.estimator.now()[0] + course.start - obs.exact.position)
@@ -149,7 +136,7 @@ def record_vision(seed, path, detector=None, speed=None):
         writer.write(shown)
         frames += 1
 
-    result = race.fly_by_vision(seed, detector=looked, on_step=film, speed=speed)
+    result = race.fly_by_vision(seed, detector=detector or Detector(), on_step=film, speed=speed)
     writer.release()
     return result, frames
 

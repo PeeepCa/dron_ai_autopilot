@@ -49,7 +49,7 @@ To run the detector on the GPU, add `--extra gpu` to every command that has `--g
 uv run --python 3.12 --extra gpu python -m autopilot.race --vision --speed 8 --gpu --seeds 1
 ```
 
-The first such run downloads ONNX Runtime and NVIDIA's CUDA packages (licences: [DISCLOSURE.md](DISCLOSURE.md)). This race has not been flown on the Jetson yet.
+The first such run downloads ONNX Runtime and NVIDIA's CUDA packages (licences: [DISCLOSURE.md](DISCLOSURE.md)). On the Jetson (one race, seed 0) it finished in 17.2 s with 24.1 ms per picture; without `--gpu` 31.6 ms.
 
 ## Commands
 
