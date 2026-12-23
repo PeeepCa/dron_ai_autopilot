@@ -312,3 +312,13 @@ def test_an_old_copy_of_a_gate_is_forgotten():
     hover.images(20, old + (0.0, 1.8, 0.0))
     (gate,) = hover.estimator.gates
     assert np.allclose(gate.center, old + (0.0, 1.8, 0.0), atol=0.5)
+
+
+def test_a_barely_seen_false_gate_does_not_replace_a_proven_one():
+    hover = Hover()
+    target = np.array([2.0, 0.0, -0.5])
+    hover.images(60, target)
+    hover.images(10)
+    for beyond in np.linspace(3.3, 2.5, 4):
+        hover.images(1, target + (beyond, 0.0, 0.0))
+    assert len(hover.near(target)) == 1
