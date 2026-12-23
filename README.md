@@ -27,14 +27,13 @@ uv sync --extra dev
 
 ## Setup on the Jetson
 
-This was run on a Jetson AGX Orin with JetPack 7.2.2 (Ubuntu 24.04, 50 W mode). **Use Python 3.12.** With Python 3.10, `uv.lock` gives a torch that is not built for this GPU.
+This was run on a Jetson AGX Orin with JetPack 7.2.2 (Ubuntu 24.04, 50 W mode). **Use Python 3.12.** With Python 3.10, `uv.lock` gives an older torch (2.14.1), which warned that it does not support this GPU.
 
 ```
-uv venv --python 3.12
-uv sync --extra dev
+uv run --python 3.12 --extra dev --extra train pytest -q
 ```
 
-torch is the standard one from PyPI. Then use the commands below as on Linux, with plain `uv run --extra ...`.
+This makes the environment, with the standard torch from PyPI, and runs the tests. Later commands keep Python 3.12, so the commands below work as on Linux.
 
 Measured there:
 
@@ -44,7 +43,7 @@ Measured there:
 
 ## Commands
 
-These commands are for Linux and the Jetson.
+These commands are for Linux and the Jetson. The video commands have not been run on the Jetson.
 
 | Task | Command |
 |---|---|
@@ -55,7 +54,7 @@ These commands are for Linux and the Jetson.
 | Benchmark | `uv run --extra batched python scripts/bench_rotorpy.py --drones 1024 --steps 200` |
 | Video with detector | `uv run python -m autopilot.video --seed 0 --detect --out /tmp/detect.mp4` |
 | Evaluate detector | `uv run python -m autopilot.vision.evaluate --images 500` |
-| Train detector | `uv run --extra train python -m autopilot.vision.train --minutes 45 --out data/gates.onnx` |
+| Train detector | `uv run --extra train python -m autopilot.vision.train --minutes 45 --real data/real --out data/gates.onnx` |
 | Tests | `uv run --extra dev pytest -q` |
 
 - **Race** flies seeds 0 to N-1. A seed fixes the course and small changes of mass, thrust and drag. A race fails if the drone hits a gate or the ground, or after 8 minutes of simulated time. It prints each failed seed and then `finished X/N`. The full acceptance run uses `--seeds 100` and takes much longer.
@@ -70,17 +69,9 @@ It finds the four inner corners of each gate in one picture. From the corners an
 
 - `--detect` draws the found corners, distance and score on the video.
 - **Evaluate** tests `models/gates.onnx` on generated pictures and exits 0 only if all limits hold. `--model FILE` tests another model. `--start 100000` uses other pictures, for tuning. `--real data/real` also tests on the real test flights.
-- **Train** makes new pictures while it runs. `--real data/real` adds real ones. It uses the GPU if there is one. **`--out` is overwritten at once with an untrained network, so always train to a new file name.**
+- **Train** makes new pictures while it runs. `--real data/real` adds real ones; make that folder first (see [Real images](#real-images)) or leave the option out. It uses the GPU if there is one. **`--out` is overwritten at once with an untrained network, so always train to a new file name.**
 
-Measured on the Jetson after 45 minutes of training with real images:
-
-| | 1000 generated tuning images | 1797 real images |
-|---|---|---|
-| Gates found at 3 to 10 m | 97.77% | 92.5% (of 335) |
-| Corner error, median and 90th percentile | 0.55 and 1.25 px | 1.24 and 3.21 px |
-| False gates per 100 images | 0.90 | 0.06 |
-
-On the generated images, the distance error was 0.38%, the yaw error 0.47 degrees and the time 22.8 ms per image. The real images are from 3 flights not used in training. Without real images in training, 0% of real gates were found. **The real test flights are in the same hall, with the same gate design, as the training flights. Nothing is known about other gates.** The figures of the committed model are in [models/README.md](models/README.md).
+The committed model was trained for 45 minutes on the Jetson with real images. On 500 generated test images it found 98.89% of the gates 3 to 10 m away, with a median corner error of 0.54 px and 0.60 false gates per 100 images. On 1797 real images from 3 flights not used in training, it found 92.5%, with a median corner error of 1.24 px. A model trained for 10 minutes without real images found none of the real gates. One image takes 22.8 ms on the Jetson. **The real test flights are in the same hall, with the same gate design, as the training flights. Nothing is known about other gates.** All figures: [models/README.md](models/README.md).
 
 ### Real images
 
@@ -90,7 +81,7 @@ They are only needed for `--real`.
 2. Put the extracted `autonomous` folder and the dataset's `camera_calibration` folder into one folder, `SRC`.
 3. Run `uv run python -m autopilot.vision.real SRC data/real`.
 
-Credit: "Race Against the Machine: A Fully-annotated, Open-design Dataset of Autonomous and Piloted High-speed Flight" by TII Racing, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). We changed the images for training (lens distortion removed, resized, recoloured and mirrored).
+Credit and licence: [DISCLOSURE.md](DISCLOSURE.md).
 
 ## How work is done
 
