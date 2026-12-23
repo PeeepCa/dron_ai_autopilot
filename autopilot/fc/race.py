@@ -124,6 +124,8 @@ def main(argv=None):
         parser.error("--seeds must be at least 1")
     if args.start < 0:
         parser.error("--start must be at least 0")
+    if args.cut is not None and not 0 < args.cut < np.inf:
+        parser.error("--cut must be a finite number above 0")
     program = PROGRAMS[args.fc].PROGRAM
     if not program.exists():
         sys.exit(f"{program} not found: build it with scripts/build_fc.sh")
