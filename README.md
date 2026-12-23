@@ -11,7 +11,7 @@ Please read these first.
 
 - The autopilot flies through gates only in our simulator. There the normal race gets the **exact position** of the drone and the **map of the gates**. The vision race gets neither (see [Flying by vision](#flying-by-vision)).
 - With the stand-in it gets no position. It **only holds the drone level**. The stand-in check tests the connection, timing and message format, not flying.
-- **Flying by vision works in our simulator only.** Its sensor errors are our own assumptions. It is **not proven** with real cameras, with the official simulator or faster than 4 m/s. There is no learned controller.
+- **Flying by vision works in our simulator only.** Its sensor errors are our own assumptions. It is **not proven** with real cameras, real motion blur, a rolling shutter or the official simulator. The normal top speed is 4 m/s; up to 8 m/s is an option (see [Fast flight and GPU](#fast-flight-and-gpu)). There is no learned controller.
 - ArduPilot and Betaflight fly only as programs on the PC, against our physics (see [Flight controllers](#flight-controllers)). No real board has been used.
 - Outside the vision race, the camera pictures of our simulator are plain drawings of gates and IMU data has no noise.
 - Some drone and course values are our own guesses (see [docs/DECISIONS.md](docs/DECISIONS.md)).
@@ -40,7 +40,16 @@ Measured there:
 
 - The check ran for 60 s: 1800 frames, 0 lost, commands at 60.0 Hz. 8 of 8 races finished.
 - The zero-thrust test and the vision tests pass.
+- Two speed tests in `tests/test_scenery.py` fail, because drawing the simulated pictures is slower there: 17.4 ms (limit 15 ms) and 42.5 ms (limit 20 ms). This concerns the simulator, not the autopilot.
 - Benchmark, drone steps per second: GPU 19,035 (1,024 drones), 74,393 (4,096) and 236,433 (16,384); CPU 35,580 (1,024).
+
+To run the detector on the GPU, add `--extra gpu` to every command that has `--gpu`:
+
+```
+uv run --python 3.12 --extra gpu python -m autopilot.race --vision --speed 8 --gpu --seeds 1
+```
+
+The first such run downloads ONNX Runtime and NVIDIA's CUDA packages (licences: [DISCLOSURE.md](DISCLOSURE.md)). This race has not been flown on the Jetson yet.
 
 ## Commands
 
@@ -52,6 +61,8 @@ These commands are for Linux and the Jetson. The video commands have not been ru
 | Video | `uv run python -m autopilot.video --seed 0 --out /tmp/flight.mp4` |
 | Race by vision | `uv run python -m autopilot.race --vision --seeds 4` |
 | Video by vision | `uv run python -m autopilot.video --vision --seed 0 --out /tmp/vision.mp4` |
+| Fast race by vision | `uv run python -m autopilot.race --vision --speed 8 --seeds 4` |
+| Fast video | `uv run python -m autopilot.video --vision --speed 8 --seed 0 --out fast.mp4` |
 | Check | `uv run python -m autopilot.dcl.check --seconds 60` |
 | Stand-in | `uv run python -m autopilot.dcl.standin --seconds 5 --seed 0` |
 | Benchmark | `uv run --extra batched python scripts/bench_rotorpy.py --drones 1024 --steps 200` |
@@ -80,6 +91,8 @@ The vision race adds these errors. The official documents give no figures, so **
 - Pictures arrive 67 ms late. They have patterned backgrounds, random gate colours, blur, noise, changing brightness and JPEG compression.
 - For 1 s, starting 3 to 20 s into the race, no gate is visible.
 
+Pictures that are steeply rolled (more than about 34 degrees) are turned upright before the detector sees them.
+
 A vision race fails after 120 s of simulated time. For each seed it prints the result, the gates passed, the time and the position error. At the end it prints the share of finished races and the time per picture.
 
 The acceptance run passes if at least 95% of the races finish:
@@ -90,11 +103,41 @@ uv run python -m autopilot.race --vision --seeds 100
 
 It takes about 30 minutes on 4 CPU cores. When tuning, add `--start 1000` to use other seeds, so that seeds 0 to 99 stay for acceptance.
 
-**Measured on Linux (x86_64): 100 of 100 races finished**, in about 28 s each (median). The largest position error in a race was 0.81 m (median) and 2.35 m at worst. The drone steers by gates it has just seen, so this error matters less than it looks. A race repeats exactly only with the same Python and package versions; tiny rounding differences can change a race.
+**Measured on Linux (x86_64) at 4 m/s: 100 of 100 races finished**, in about 28 s each (median). This was before steeply rolled pictures were turned upright; since then, 20 of 20 races finished (seeds 0 to 19). From the run of 100: The largest position error in a race was 0.81 m (median) and 2.35 m at worst. The drone steers by gates it has just seen, so this error matters less than it looks. A race repeats exactly only with the same Python and package versions; tiny rounding differences can change a race.
 
 With `--seeds 1`, the vision race uses all cores for the detector, so its time per picture shows what the computer can do. Several races share the cores.
 
-Flying by vision has not been run on the Jetson. Details: [specs/fly-by-vision.md](specs/fly-by-vision.md).
+Details: [specs/fly-by-vision.md](specs/fly-by-vision.md).
+
+## Fast flight and GPU
+
+- `--speed V` sets the top speed, from 2 to 8 m/s. It needs `--vision`. The drone may tilt more at higher speeds (up to 55 degrees at 8 m/s). Pictures are also blurred by the drone's own turning, for an exposure time of 10 ms (**our assumption**). Without `--speed`, the speed is 4 m/s and this blur is off.
+- `--gpu` runs the detector with CUDA. It needs `--vision`, the extra `gpu` and Python 3.11 or newer, on Linux. If CUDA cannot be used, the program stops with an error. It was tried only on the Jetson.
+- Both options work with `autopilot.race` and `autopilot.fc.race`. The video has `--speed` only.
+
+**Measured on a 4-core Linux PC (2026-12-23):** `uv run python -m autopilot.race --vision --speed 8 --seeds 100` finished **99 of 100** races, in 18.3 s on average (at 4 m/s about 27.5 s).
+
+Through the flight controllers (seeds 0 to 9, `autopilot.fc.race --vision --speed V`):
+
+| Top speed | ArduPilot | Betaflight |
+|---|---|---|
+| 6 m/s | 10 of 10 | 9 of 10 |
+| 8 m/s | 4 of 10 | 7 of 10 |
+
+So **do not use 8 m/s through a flight controller**; 6 m/s is the speed we require there. These race times include a wait on the start stand, so they are not comparable with the times above.
+
+**Measured on a Jetson AGX Orin** (highest power mode, MAXN, 30 pictures per second), median time per picture:
+
+| | CPU | GPU |
+|---|---|---|
+| Network | 17.0 ms | 9.9 ms |
+| Network and finding the gates | 17.5 ms | 14.1 ms |
+
+CPU and GPU found the same number of gates in 50 pictures.
+
+**Not proven:** real cameras, real motion blur, a rolling shutter, and running in real time at 8 m/s.
+
+Details: [specs/fly-faster.md](specs/fly-faster.md).
 
 ## Flight controllers
 
@@ -146,7 +189,7 @@ It finds the four inner corners of each gate in one picture. From the corners an
 - **Evaluate** tests `models/gates.onnx` on generated pictures and exits 0 only if all limits hold. `--model FILE` tests another model. `--start 100000` uses other pictures, for tuning. `--real data/real` also tests on the real test flights.
 - **Train** makes new pictures while it runs. `--real data/real` adds real ones; make that folder first (see [Real images](#real-images)) or leave the option out. It uses the GPU if there is one. **`--out` is overwritten at once with an untrained network, so always train to a new file name.**
 
-The committed model was trained for 45 minutes on the Jetson with real images. On 500 generated test images it found 98.89% of the gates 3 to 10 m away, with a median corner error of 0.54 px and 0.60 false gates per 100 images. On 1797 real images from 3 flights not used in training, it found 92.5%, with a median corner error of 1.24 px. A model trained for 10 minutes without real images found none of the real gates. One image takes 22.8 ms on the Jetson. **The real test flights are in the same hall, with the same gate design, as the training flights. Nothing is known about other gates.** All figures: [models/README.md](models/README.md).
+The committed model was trained for 45 minutes on the Jetson with real images. On 500 generated test images it found 98.89% of the gates 3 to 10 m away, with a median corner error of 0.54 px and 0.60 false gates per 100 images. On 1797 real images from 3 flights not used in training, it found 92.5%, with a median corner error of 1.24 px. A model trained for 10 minutes without real images found none of the real gates. One image took 22.8 ms on the Jetson's processor when the model was made (newer figures: [Fast flight and GPU](#fast-flight-and-gpu)). **The real test flights are in the same hall, with the same gate design, as the training flights. Nothing is known about other gates.** All figures: [models/README.md](models/README.md).
 
 ### Real images
 
@@ -182,5 +225,6 @@ After `wt-done.sh`, tick the task in `docs/TASKS.md` on `main` and commit.
 - [specs/gate-vision.md](specs/gate-vision.md): what the gate detector batch must do
 - [specs/fly-by-vision.md](specs/fly-by-vision.md): what the flying by vision batch must do
 - [specs/flight-controllers.md](specs/flight-controllers.md): what the flight controller batch must do
+- [specs/fly-faster.md](specs/fly-faster.md): what the faster flight batch must do
 - [models/README.md](models/README.md): how the committed model was trained and its figures
 - [DISCLOSURE.md](DISCLOSURE.md): AI tools and open-source software used
