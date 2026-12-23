@@ -5,7 +5,7 @@ from dataclasses import replace
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from autopilot.controller import Controller
+from autopilot.controller import K_TILT, Controller
 from autopilot.course import Course, Gate
 from autopilot.estimator import Estimator
 from autopilot.types import Command, ExactState
@@ -22,11 +22,11 @@ def _turn(angle):
 class VisionPilot:
     """Never reads `exact`: it steers from its own estimate, in a frame that starts at zero."""
 
-    def __init__(self, detector=None):
+    def __init__(self, detector=None, tilt_gain=K_TILT):
         self.detector = detector if detector is not None else Detector()
         self.estimator = Estimator()
         self.found, self.partials = [], []
-        self._controller = Controller(Course(np.zeros(3), 0.0, ()))
+        self._controller = Controller(Course(np.zeros(3), 0.0, ()), tilt_gain)
         self._route = []  # the passed gates, then the one flown to
         self._hold = None  # stand-in gate behind the start, to stay there
         self._frame_time = None

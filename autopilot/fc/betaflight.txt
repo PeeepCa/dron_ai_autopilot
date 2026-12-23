@@ -7,6 +7,8 @@ feature RX_MSP
 # Not used.
 feature -GPS
 feature -TELEMETRY
+# Airmode adds thrust at low throttle, so the drone could not descend while turning (D63).
+feature -AIRMODE
 # Arm with the switch on the first AUX channel.
 aux 0 0 0 1700 2100 0 0
 
