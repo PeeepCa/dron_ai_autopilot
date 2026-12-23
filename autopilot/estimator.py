@@ -154,9 +154,10 @@ class Estimator:
             gate = self.gates[index]
             if gate.passed:
                 continue
-            # Gates never stand within 3 m of each other: an older one there is a stale copy.
+            # Our courses have no gates within 3 m of each other: the older one is a stale copy.
             forget = (gate.seen < 6 and frame_time - gate.last_seen > 1) or any(
-                other.last_seen > gate.last_seen + 0.3
+                other.seen >= 12
+                and other.last_seen > gate.last_seen + 0.3
                 and np.linalg.norm(self._x[_gate(i)] - self._x[_gate(index)]) < 3
                 for i, other in enumerate(self.gates)
             )
