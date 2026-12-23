@@ -41,3 +41,7 @@ ATC_ACC_R_MAX 0
 ATC_ACC_P_MAX 0
 ATC_ACC_Y_MAX 0
 ATC_INPUT_TC 0.05
+
+# Simulation only, never on a real board: skip the inertial sensor arming check (16),
+# which refuses our 400 Hz simulated sensors. All other checks stay on.
+ARMING_SKIPCHK 16
