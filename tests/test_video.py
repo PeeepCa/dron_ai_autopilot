@@ -288,7 +288,7 @@ class StandIn:
         return pilot.decode(self.raw(frame))
 
 
-def film_by_vision(tmp_path, monkeypatch, reason, argv=(), speeds=None):
+def film_by_vision(tmp_path, monkeypatch, reason, argv=(), speeds=None, roll=0.0):
     """Run `video.main --vision` over the made-up flight.
 
     Returns the exit code, the written frames, the texts put on each and the writer's fps.
@@ -318,7 +318,7 @@ def film_by_vision(tmp_path, monkeypatch, reason, argv=(), speeds=None):
             speeds.append(speed)
         start = random_course(seed).start
         flyer = pilot.VisionPilot(detector if detector is not None else StandIn())
-        level, still = np.array((1.0, 0, 0, 0)), np.zeros(3)
+        level, still = np.array((np.cos(roll / 2), np.sin(roll / 2), 0, 0)), np.zeros(3)
         images = []
         for step in range(STEPS + 1):
             now, image = step / 120, None
@@ -396,6 +396,15 @@ def test_vision_films_each_image_with_what_the_pilot_saw_on_the_one_it_looked_at
     printed = capsys.readouterr().out
     for part in ("finished", "11 frames", str(tmp_path / "vision.mp4")):
         assert part in printed
+
+
+def test_vision_films_the_image_as_it_was_taken_in_a_steep_turn(tmp_path, monkeypatch):
+    code, frames, _, _ = film_by_vision(tmp_path, monkeypatch, "finished", roll=0.9)
+
+    assert not code
+    assert len(frames) == 11
+    for drawn in range(3, 11):
+        assert abs(int(frames[drawn][PLAIN_PIXEL][0]) - shade(drawn - 3)) <= 2
 
 
 def test_vision_flight_that_does_not_finish_exits_1(tmp_path, monkeypatch, capsys):
