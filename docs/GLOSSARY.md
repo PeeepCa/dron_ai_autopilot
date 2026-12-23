@@ -40,3 +40,4 @@ One line per project term, so agents and humans use the same words:
 - MSP: Betaflight's serial protocol for commands and readings
 - lockstep: the flight controller's program and our physics wait for each other at every step
 - cut: a test that stops all commands in flight
+- exposure: how long the camera collects light for one image; turning during it blurs the image
