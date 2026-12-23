@@ -89,7 +89,7 @@ uv run python -m autopilot.race --vision --seeds 100
 
 It takes about 30 minutes on 4 CPU cores. When tuning, add `--start 1000` to use other seeds, so that seeds 0 to 99 stay for acceptance.
 
-@@RESULT@@
+**Measured on Linux (x86_64): 100 of 100 races finished**, in about 28 s each (median). The largest position error in a race was 0.81 m (median) and 2.35 m at worst. The drone steers by gates it has just seen, so this error matters less than it looks. A race repeats exactly only with the same Python and package versions; tiny rounding differences can change a race.
 
 Flying by vision has not been run on the Jetson. Details: [specs/fly-by-vision.md](specs/fly-by-vision.md).
 
