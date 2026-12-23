@@ -12,7 +12,7 @@ from autopilot.course import OPENING, Gate
 TRAIN_STYLES = ("noise", "gradient", "flat")
 TEST_STYLES = ("checker", "mosaic")
 
-_COLORS = np.array([(0, 140, 255), (30, 30, 230), (230, 120, 20), (60, 200, 60), (230, 230, 230)])
+COLORS = np.array([(0, 140, 255), (30, 30, 230), (230, 120, 20), (60, 200, 60), (230, 230, 230)])
 _ORIGIN = np.zeros(3)
 # Drawing fresh noise for every scene would cost more than all the rest.
 _NOISE = np.random.default_rng(0).standard_normal(4 * HEIGHT * WIDTH * 3, dtype=np.float32)
@@ -41,7 +41,7 @@ def _color(rng):
     return tuple(int(v) for v in rng.integers(0, 256, 3))
 
 
-def _background(rng, style):
+def background(rng, style):
     base = rng.integers(10, 240, 3).astype(np.float32)
     image = np.full((HEIGHT, WIDTH, 3), base, np.float32)
     if style == "noise":
@@ -98,7 +98,7 @@ def _gates(rng, heading):
     return sorted(gates, key=lambda g: -np.linalg.norm(g.center))
 
 
-def _camera_effects(rng, image):
+def camera_effects(rng, image):
     """Motion blur, brightness, noise and JPEG compression."""
     if rng.random() < 0.5:
         half = int(rng.integers(1, 4))
@@ -123,13 +123,13 @@ def scene(seed, test=False):
     style = styles[rng.integers(len(styles))]
     yaw, pitch, roll = rng.uniform((-np.pi, -0.6, -0.6), (np.pi, 0.4, 0.6))
     attitude = np.roll(Rotation.from_euler("ZYX", (yaw, pitch, roll)).as_quat(), 1)
-    image = _background(rng, style)
+    image = background(rng, style)
     _clutter(rng, image)
 
     drawn = []
     for gate in _gates(rng, yaw):
         outlines = bar_outlines(gate, _ORIGIN, attitude)
-        color = _COLORS[rng.integers(len(_COLORS))] + rng.integers(-40, 41, 3)
+        color = COLORS[rng.integers(len(COLORS))] + rng.integers(-40, 41, 3)
         for polygon in outlines:
             shade = np.clip(color * rng.uniform(0.6, 1.1), 0, 255).tolist()
             points = np.round(polygon * 16).astype(np.int32)
@@ -149,4 +149,4 @@ def scene(seed, test=False):
         ])
         center = project(gate.center[None], _ORIGIN, attitude)[0][0]
         labels.append(Label(corners, visible, center, gate.center, gate.yaw))
-    return Scene(_camera_effects(rng, image), attitude, tuple(labels), style)
+    return Scene(camera_effects(rng, image), attitude, tuple(labels), style)
