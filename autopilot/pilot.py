@@ -42,6 +42,7 @@ class VisionPilot:
     def __init__(self, detector=None, tilt_gain=K_TILT, speed=CRUISE):
         self.detector = detector if detector is not None else Detector()
         self.estimator = Estimator()
+        self.looked = None  # the last image looked at, as it was taken
         self.found, self.partials = [], []
         self._controller = Controller(Course(np.zeros(3), 0.0, ()), tilt_gain, speed)
         self._route = []  # the passed gates, then the one flown to
@@ -77,6 +78,7 @@ class VisionPilot:
 
     def _look(self, frame):
         """Feed the estimator with the gates of a new image."""
+        self.looked = frame
         attitude = self.estimator.attitude_at(self._frame_time)
         frame, back = _levelled(frame, attitude)
         raw = self.detector.raw(frame)
