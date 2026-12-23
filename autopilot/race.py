@@ -125,7 +125,7 @@ def main(argv=None):
     if args.start < 0:
         parser.error("--start must be at least 0")
     workers = {}
-    if args.vision:
+    if args.vision and args.seeds > 1:
         # The races share the cores, so each worker gets one BLAS and one OpenCV thread.
         os.environ["OPENBLAS_NUM_THREADS"] = os.environ["OMP_NUM_THREADS"] = "1"
         workers = {"initializer": cv2.setNumThreads, "initargs": (1,)}
