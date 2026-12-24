@@ -208,3 +208,111 @@ def test_the_place_files_are_complete(name):
     assert info["metres_per_unit"] > 0
     assert len(info["middle"]) == len(info["ground"]) == len(info["up"]) == 3
     assert np.linalg.norm(info["up"]) == pytest.approx(1, abs=1e-3)
+
+
+# A box in free air over the ground: its low and high corners in NED m.
+BOX = np.array([[-6.0, -6.0, -5.0], [6.0, 6.0, -1.0]])
+
+
+def box_surface(step=0.25):
+    lo, hi = BOX
+    axes = [np.linspace(a, b, int(round((b - a) / step)) + 1) for a, b in zip(lo, hi)]
+    grid = np.stack(np.meshgrid(*axes, indexing="ij"), -1).reshape(-1, 3)
+    return grid[np.any((grid == lo) | (grid == hi), axis=1)]
+
+
+class Yard:
+    """Stands in for a scan of flat ground with a box; the sky and the bottom rows are unseen.
+
+    Looking within 60 degrees of the heading `blocked` it shows `view` in the middle instead:
+    "unseen", or "near" for something 5 m ahead.
+    """
+
+    def __init__(self, blocked=None, view=None):
+        side = np.arange(-40.0, 40.1, 1.0)
+        ground = np.stack((*np.meshgrid(side, side), np.zeros((len(side),) * 2)), -1)
+        self.points = scan_point(np.vstack((ground.reshape(-1, 3), box_surface())))
+        self.blocked, self.view = blocked, view
+        self.image = np.zeros((HEIGHT, WIDTH, 3), np.uint8)
+        self.depth = np.full((HEIGHT, WIDTH), 100 / METRES)
+        # Things close by at the sides, which are not in the way.
+        self.depth[:, :240] = self.depth[:, 400:] = 1 / METRES
+        self.seen = np.zeros((HEIGHT, WIDTH))
+        self.seen[200:330] = 1.0
+
+    def draw(self, rotation, position):
+        depth, seen = self.depth, self.seen
+        forward = AXES @ np.asarray(rotation, float)[2]
+        if self.blocked is not None:
+            ahead = forward[:2] / np.linalg.norm(forward[:2])
+            if ahead @ (np.cos(self.blocked), np.sin(self.blocked)) > 0.5:
+                if self.view == "unseen":
+                    seen = np.zeros_like(seen)
+                else:
+                    depth = np.full_like(depth, 5 / METRES)
+        return self.image, depth, seen
+
+
+def yard(monkeypatch, *args):
+    scan = Yard(*args)
+    monkeypatch.setattr(place_module, "load_scan", lambda path: scan)
+    return Place("yard")
+
+
+def legs(course):
+    return np.diff([course.start, *(gate.center for gate in course.gates)], axis=0)
+
+
+def angle(a):
+    return (a + np.pi) % (2 * np.pi) - np.pi
+
+
+def test_courses_keep_their_limits_round_a_box(folders, monkeypatch):
+    place = yard(monkeypatch)
+    for seed in range(6):
+        course = place.course(seed)
+        assert len(course.gates) == 7
+        points = np.array([course.start, *(gate.center for gate in course.gates)])
+        assert np.all((-points[:, 2] >= 1.8 - 1e-6) & (-points[:, 2] <= 3.5 + 1e-6))
+        lengths = np.linalg.norm(legs(course), axis=1)
+        # 11 m level and the whole difference in height is 11.13 m.
+        assert np.all((lengths >= 7 - 1e-6) & (lengths <= 11.2))
+        headings = np.arctan2(legs(course)[:, 1], legs(course)[:, 0])
+        yaws = np.array([gate.yaw for gate in course.gates])
+        assert np.allclose(angle(yaws - headings), 0, atol=1e-6)
+        assert angle(course.start_yaw - yaws[0]) == pytest.approx(0, abs=1e-6)
+        assert np.all(np.abs(angle(np.diff(headings))) <= np.pi / 4 + 1e-6)
+        along = points[:-1, None] + np.linspace(0, 1, 200)[:, None] * legs(course)[:, None]
+        outside = np.maximum(np.maximum(BOX[0] - along, along - BOX[1]), 0)
+        # 1.2 m, less what points 0.25 m apart and samples along a leg can miss.
+        assert np.linalg.norm(outside, axis=-1).min() > 1.1
+        assert (-along[..., 2]).min() > 1.2
+
+
+def test_the_same_seed_gives_the_same_course_and_another_seed_another(folders, monkeypatch):
+    first, again = yard(monkeypatch), yard(monkeypatch)
+    courses = [first.course(seed) for seed in range(4)]
+    for seed, course in enumerate(courses):
+        other = again.course(seed)
+        assert np.array_equal(course.start, other.start) and course.start_yaw == other.start_yaw
+        for a, b in zip(course.gates, other.gates, strict=True):
+            assert np.array_equal(a.center, b.center) and a.yaw == b.yaw
+    assert len({tuple(course.start) for course in courses}) == 4
+
+
+@pytest.mark.parametrize("blocked, view", ((np.pi, "unseen"), (-np.pi / 2, "near")))
+def test_no_leg_heads_where_the_way_ahead_is_unseen_or_blocked(folders, monkeypatch,
+                                                              blocked, view):
+    place = yard(monkeypatch, blocked, view)
+    for seed in range(4):
+        yaws = np.array([gate.yaw for gate in place.course(seed).gates])
+        assert np.all(np.cos(yaws - blocked) <= 0.5 + 1e-6)
+
+
+def test_when_no_course_fits_the_error_names_the_place_and_the_seed(folders, monkeypatch):
+    scan = Yard()
+    scan.seen = np.zeros((HEIGHT, WIDTH))
+    monkeypatch.setattr(place_module, "load_scan", lambda path: scan)
+    with pytest.raises(RuntimeError) as error:
+        Place("yard").course(4321)
+    assert "yard" in str(error.value) and "4321" in str(error.value)

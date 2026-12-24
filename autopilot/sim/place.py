@@ -7,11 +7,15 @@ import pathlib
 from types import SimpleNamespace
 
 import numpy as np
+from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
 from autopilot.camera import _CAMERA, F, HEIGHT, WIDTH
+from autopilot.course import Course, Gate
 
 PLACES = pathlib.Path(__file__).resolve().parents[2] / "places"
+# A course stays this many m north, south, east and west of zero.
+REACH = 30
 
 
 def load_scan(path):
@@ -84,6 +88,7 @@ class Place:
         self._axes = np.array([north, np.cross(-up, north), -up])  # scan direction -> NED
         self._zero = middle - (middle - info["ground"]) @ up * up
         self._metres = info["metres_per_unit"]
+        self._name = name
         self._scan = load_scan(path)
 
     @property
@@ -96,3 +101,47 @@ class Place:
         image, depth, seen = self._scan.draw(_CAMERA @ body.T @ self._axes,
                                              self._zero + position @ self._axes / self._metres)
         return image, np.where(seen < 0.5, np.inf, depth * self._metres)
+
+    def course(self, seed):
+        """Start and 7 gates through free air by the seed: legs 7 to 11 m, turns up to 45 degrees."""
+        points = self.points
+        tree = cKDTree(points[(np.abs(points[:, :2]).max(1) < 2 * REACH)
+                              & (points[:, 2] < 2) & (points[:, 2] > -15)])
+
+        def away(at):
+            # The fifth nearest blob, so that a few floating ones do not count.
+            return tree.query(at, k=5)[0][..., -1]
+
+        def good_view(at, yaw):
+            """The scan is seen round and below the horizon, and nothing stands close in front."""
+            _, distance = self.draw(at, np.array([np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]))
+            band = distance[200:330]
+            return np.isfinite(band).mean() > 0.9 and np.percentile(band[:, 240:400], 10) > 6
+
+        rng = np.random.default_rng([seed, 11])
+        for _ in range(400):
+            path = [np.array([*rng.uniform(-REACH, REACH, 2), -rng.uniform(1.8, 3.5)])]
+            yaw, yaws = rng.uniform(-np.pi, np.pi), []
+            if away(path[0]) < 1.8:
+                continue
+            for i in range(7):
+                for _ in range(25):
+                    turn = rng.uniform(-np.pi / 4, np.pi / 4) if i else 0.0
+                    length = rng.uniform(7, 11)
+                    point = np.array([path[-1][0] + length * np.cos(yaw + turn),
+                                      path[-1][1] + length * np.sin(yaw + turn),
+                                      -rng.uniform(1.8, 3.5)])
+                    if (np.abs(point[:2]).max() < REACH and away(point) > 1.9
+                            and away(path[-1] + np.linspace(0, 1, 24)[:, None]
+                                     * (point - path[-1])).min() > 1.2
+                            and all(np.linalg.norm(point - q) > 5 for q in path)
+                            and good_view(path[-1], yaw + turn)):
+                        break
+                else:
+                    break
+                yaw += turn
+                path.append(point)
+                yaws.append(float((yaw + np.pi) % (2 * np.pi) - np.pi))
+            if len(path) == 8:
+                return Course(path[0], yaws[0], tuple(map(Gate, path[1:], yaws)))
+        raise RuntimeError(f"no course fits in the place {self._name!r} for seed {seed}")
