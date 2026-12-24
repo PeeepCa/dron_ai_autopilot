@@ -1,0 +1,9 @@
+{
+  "url": "https://huggingface.co/datasets/Voxel51/gaussian_splatting/resolve/main/FO_dataset/truck/point_cloud/iteration_30000/point_cloud.ply",
+  "sha256": "2301f6f0d0e13d48b375f4d5ae1ce20ebaee2aa2978f576be4e8c09ae2971f5c",
+  "licence": "Apache-2.0 according to the dataset page; the rights to the original photos are not cleared",
+  "metres_per_unit": 4.833410110302432,
+  "middle": [-0.38865330815315247, -0.462710440158844, 0.23202401399612427],
+  "ground": [-6.23803186416626, 1.365375280380249, -1.5066839456558228],
+  "up": [0.038324661552906036, -0.9870966672897339, -0.15547171235084534]
+}
