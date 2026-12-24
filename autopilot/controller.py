@@ -83,7 +83,8 @@ class Controller:
         off = np.linalg.norm(cross)
         if self.next_gate <= last and (
             (along > 0 and not self.been_before)
-            or (off > 0.6 and -along < MIN_SPEED * np.log(off / CLOSE) / K_CROSS)
+            or (max(np.linalg.norm(cross[:2]), abs(cross[2])) > 0.6
+                and -along < MIN_SPEED * np.log(off / CLOSE) / K_CROSS)
         ):
             # Beside or behind the gate, or too close to line up: go round to its front.
             side = cross / off if off > 0.1 else np.array([-axis[1], axis[0], 0.0])
