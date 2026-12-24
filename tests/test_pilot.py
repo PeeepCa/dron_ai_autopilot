@@ -57,11 +57,11 @@ class StandIn:
 class Flight:
     """RotorPy, late pictures from a stand-in, and a pilot that gets no exact state."""
 
-    def __init__(self, start, yaw, gates=()):
+    def __init__(self, start, yaw, gates=(), **options):
         self.gates = tuple(gates)
         self.link = RotorpyLink(start, yaw)
         self.camera = StandIn()
-        self.pilot = VisionPilot(self.camera)
+        self.pilot = VisionPilot(self.camera, **options)
         self.obs = self.link.observe()
         self.pictures = deque()
         self.newest = (None, None)
@@ -336,3 +336,39 @@ def test_a_far_gate_out_of_sight_is_approached_at_full_speed():
     rails.run(20, (gate,))
     rails.run(60)
     assert rails.flies_to(gate) and rails.pilot._controller.speed == 8.0
+
+
+def layout_flight(planned, moved):
+    """A flight past gates that stand `moved` from the layout; also the course as built."""
+    built = tuple(Gate(g.center + moved, g.yaw) for g in planned)
+    layout = tuple(Gate(g.center - START, g.yaw) for g in planned)
+    # A gate listed twice is there once.
+    standing = {tuple(g.center): g for g in built}.values()
+    return Flight(START, 0.0, standing, layout=layout), Course(START, 0.0, built)
+
+
+def stops_after(flight, gate, seconds=6.0):
+    end = flight.obs.time + seconds
+    while flight.obs.time < end:
+        before, position = flight.step()
+    assert np.linalg.norm(position - gate.center) < 8.0, position.round(1)
+    assert np.linalg.norm(position - before) * 120 < 1.0, "still flying"
+
+
+def test_flies_a_gate_of_a_layout_twice_in_opposite_directions():
+    twice = np.array([9.0, 0.0, -2.0])
+    planned = (Gate(twice, 0.0), Gate(np.array([17.0, 7.0, -2.0]), np.radians(150)), Gate(twice, np.pi))
+    flight, course = layout_flight(planned, np.array([0.3, 0.4, 0.2]))
+    pass_gates(flight, Tracker(course), 3, 30.0)
+    first, _, again = flight.pilot.estimator.gates
+    assert np.allclose(first.center, again.center, atol=0.01)
+    assert np.linalg.norm(again.center - (course.gates[2].center - START)) < 0.2
+    stops_after(flight, course.gates[2])
+
+
+def test_keeps_the_order_of_a_layout_although_a_later_gate_is_nearer():
+    far = Gate(np.array([16.0, -1.0, -2.0]), 0.0)
+    near = Gate(np.array([9.0, 6.0, -2.0]), np.pi)
+    flight, course = layout_flight((far, near), np.array([0.0, -0.4, 0.2]))
+    pass_gates(flight, Tracker(course), 2, 30.0)
+    stops_after(flight, course.gates[1])

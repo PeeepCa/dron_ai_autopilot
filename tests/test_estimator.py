@@ -115,8 +115,8 @@ def errors(estimator, time=20.0):
 class Hover:
     """A level drone at rest at zero, facing north, with a perfect accelerometer."""
 
-    def __init__(self):
-        self.estimator = Estimator()
+    def __init__(self, *layout):
+        self.estimator = Estimator(layout=layout) if layout else Estimator()
         self.step = 0
 
     def images(self, count, *gates, full=True):
@@ -130,6 +130,10 @@ class Hover:
 
     def near(self, center, within=0.3):
         return [g for g in self.estimator.gates if np.linalg.norm(g.center - center) < within]
+
+    def off(self, index, center):
+        """How far gate `index`, as seen from the drone, is from `center`."""
+        return np.linalg.norm(self.estimator.gates[index].center - self.estimator.now()[0] - center)
 
 
 REAL = (10.0, -3.0, -1.5)
@@ -332,3 +336,91 @@ def test_a_barely_seen_false_gate_does_not_replace_a_proven_one():
     for beyond in (3.3, 2.7, 2.4):
         hover.images(1, target + (beyond, 0.0, 0.0))
     assert len(hover.near(target)) == 1
+
+
+# With a layout (T62): one entry of `gates` per entry of the layout, in its order.
+MOVED = np.array([0.0, 0.5, 0.2])  # how far the real gates stand from the layout
+
+
+def planned(center, yaw=0.0):
+    return Gate(np.array(center, float), yaw)
+
+
+def test_the_gates_of_a_layout_are_known_from_the_start():
+    hover = Hover(planned(REAL), planned(OTHER, 1.0))
+    assert len(hover.estimator.gates) == 2
+    for gate, center, yaw in zip(hover.estimator.gates, (REAL, OTHER), (0.0, 1.0)):
+        assert np.allclose(gate.center, center) and gate.yaw == pytest.approx(yaw)
+
+
+def test_a_gate_of_a_layout_is_0_4_m_uncertain():
+    # One sighting from 10 m, 0.4 m farther along the line of sight: its own error there is
+    # 0.46 m, so a gate 0.4 m uncertain moves 0.43 of the way.
+    hover = Hover(planned((10.0, 0.0, 0.0)))
+    hover.images(1, (10.4, 0.0, 0.0))
+    assert hover.off(0, (10.0, 0.0, 0.0)) == pytest.approx(0.17, abs=0.03)
+
+
+@pytest.mark.parametrize("center", [(3.0, 0.5, -0.5), (6.0, -2.0, -1.0), (10.0, -3.0, -1.5)])
+def test_a_gate_off_the_layout_is_found(center):
+    hover = Hover(planned(center))
+    hover.images(30, np.add(center, MOVED))
+    assert len(hover.estimator.gates) == 1
+    assert hover.off(0, np.add(center, MOVED)) < 0.2
+
+
+@pytest.mark.parametrize("passed", [False, True])
+def test_both_entries_of_a_gate_flown_twice_are_one_gate(passed):
+    hover = Hover(planned(REAL), planned(OTHER), planned(REAL, np.pi))
+    first, _, second = hover.estimator.gates
+    first.passed = passed
+    hover.images(30, np.add(REAL, MOVED))  # facing north, the second entry's back
+    assert len(hover.estimator.gates) == 3
+    assert np.allclose(first.center, second.center, atol=0.01)
+    assert hover.off(2, np.add(REAL, MOVED)) < 0.2
+    assert first.yaw == pytest.approx(0.0, abs=0.05)
+    assert abs(second.yaw) == pytest.approx(np.pi, abs=0.05)
+
+
+def test_two_gates_on_top_of_each_other_are_kept_apart():
+    low, high = np.array([8.0, 1.0, -1.5]), np.array([8.0, 1.0, -4.2])
+    hover = Hover(planned(low), planned(high, np.pi), planned(low, np.pi))
+    hover.images(60, low + MOVED)  # the upper one is never in these images
+    assert len(hover.estimator.gates) == 3
+    assert hover.off(0, low + MOVED) < 0.2 and hover.off(2, low + MOVED) < 0.2
+    hover.images(30, high + MOVED)
+    for index, center in enumerate((low, high, low)):
+        assert hover.off(index, center + MOVED) < 0.2
+
+
+def test_a_layout_gets_no_other_gates():
+    hover = Hover(planned(REAL), planned(OTHER))
+    hover.images(20, (10.0, 8.0, -1.5), (5.0, -6.0, -1.0))
+    assert len(hover.estimator.gates) == 2
+    assert hover.off(0, REAL) < 0.05 and hover.off(1, OTHER) < 0.05
+
+
+def test_disagreeing_sightings_do_not_move_a_gate_of_a_layout():
+    hover = Hover(planned(OTHER))
+    hover.images(20, OTHER)
+    hover.images(20, np.add(OTHER, (0.0, 2.5, 0.0)))
+    assert len(hover.estimator.gates) == 1 and hover.off(0, OTHER) < 0.2
+
+
+def test_a_layout_is_not_forgotten():
+    hidden = (9.0, 3.0, -1.5)  # in view, but missing from the images
+    hover = Hover(planned(REAL), planned(hidden))
+    gates = list(hover.estimator.gates)
+    hover.images(300)
+    hover.images(60, REAL)
+    assert list(hover.estimator.gates) == gates
+    assert hover.off(1, hidden) < 0.2
+
+
+@pytest.mark.parametrize("turned", [np.pi, 1.0, -0.8])
+def test_the_yaw_seen_from_behind_is_ignored(turned):
+    hover = Hover(planned((3.0, 0.0, 0.0), turned))  # the sightings say 0
+    hover.images(100, (3.0, 0.3, 0.0))
+    (gate,) = hover.estimator.gates
+    assert np.angle(np.exp(1j * (gate.yaw - turned))) == pytest.approx(0.0, abs=0.01)
+    assert hover.off(0, (3.0, 0.3, 0.0)) < 0.2  # the place seen still counts
