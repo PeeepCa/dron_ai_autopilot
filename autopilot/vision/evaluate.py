@@ -84,13 +84,14 @@ def main(argv=None, detector=None):
     parser.add_argument("--model", default=MODEL, help="ONNX file")
     parser.add_argument("--start", type=int, default=0, help="first test seed")
     parser.add_argument("--real", help="folder made by autopilot.vision.real")
+    parser.add_argument("--look", choices=["red"], help="how the gates and the world are drawn")
     args = parser.parse_args(argv)
     detector = detector or Detector(args.model)
 
     corner, distance, direction, times = [], [], [], []
     near = false = 0
     for seed in range(args.start, args.start + args.images):
-        scene = scenes.scene(seed, test=True)
+        scene = scenes.scene(seed, test=True, look=args.look)
         began = time.perf_counter()
         found = detector(scene.image)
         poses = [locate(d.corners, scene.attitude) for d in found]
