@@ -2,16 +2,33 @@
 
 from dataclasses import replace
 
+import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from autopilot.controller import K_TILT, Controller
+from autopilot.camera import HEIGHT, WIDTH, ned_offsets
+from autopilot.controller import CRUISE, K_TILT, Controller
 from autopilot.course import Course, Gate
 from autopilot.estimator import Estimator
 from autopilot.types import Command, ExactState
-from autopilot.vision.detector import Detector, decode
+from autopilot.vision.detector import Detection, Detector, decode
 from autopilot.vision.partial import locate_partial, partial
 from autopilot.vision.pose import locate
+
+
+ROLL_SEEN = 0.6  # rad, the steepest roll among the detector's training images
+
+
+def _levelled(frame, attitude):
+    """The frame turned upright if banked beyond what the detector knows, and the way back."""
+    down = ned_offsets(np.eye(3), attitude)[:, 2]  # world down, in camera right and down
+    roll = np.arctan2(down[0], down[1])
+    if abs(roll) <= ROLL_SEEN:
+        return frame, np.eye(2, 3)
+    middle = ((WIDTH - 1) / 2, (HEIGHT - 1) / 2)
+    turn = cv2.getRotationMatrix2D(middle, -np.degrees(roll), 1.0)
+    frame = cv2.warpAffine(frame, turn, (WIDTH, HEIGHT), borderMode=cv2.BORDER_REPLICATE)
+    return frame, cv2.invertAffineTransform(turn)
 
 
 def _turn(angle):
@@ -22,11 +39,12 @@ def _turn(angle):
 class VisionPilot:
     """Never reads `exact`: it steers from its own estimate, in a frame that starts at zero."""
 
-    def __init__(self, detector=None, tilt_gain=K_TILT):
+    def __init__(self, detector=None, tilt_gain=K_TILT, speed=CRUISE):
         self.detector = detector if detector is not None else Detector()
         self.estimator = Estimator()
+        self.looked = None  # the last image looked at, as it was taken
         self.found, self.partials = [], []
-        self._controller = Controller(Course(np.zeros(3), 0.0, ()), tilt_gain)
+        self._controller = Controller(Course(np.zeros(3), 0.0, ()), tilt_gain, speed)
         self._route = []  # the passed gates, then the one flown to
         self._hold = None  # stand-in gate behind the start, to stay there
         self._frame_time = None
@@ -60,10 +78,18 @@ class VisionPilot:
 
     def _look(self, frame):
         """Feed the estimator with the gates of a new image."""
+        self.looked = frame
         attitude = self.estimator.attitude_at(self._frame_time)
+        frame, back = _levelled(frame, attitude)
         raw = self.detector.raw(frame)
-        self.found = decode(raw)
-        self.partials = partial(raw, self.found)
+        found = decode(raw)
+
+        def banked(pixels):
+            return pixels @ back[:, :2].T + back[:, 2]
+
+        self.found = [Detection(banked(d.corners), d.score) for d in found]
+        self.partials = [(names, banked(points), banked(centre))
+                         for names, points, centre in partial(raw, found)]
         full = ((locate(d.corners, attitude), True) for d in self.found)
         cut = ((locate_partial(*p, attitude), False) for p in self.partials)
         sightings = [(*pose, whole) for pose, whole in (*full, *cut) if pose is not None]

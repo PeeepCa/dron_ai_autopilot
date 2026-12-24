@@ -9,6 +9,7 @@ from scipy.spatial.transform import Rotation
 
 from autopilot.camera import F, HEIGHT, WIDTH, ned_offsets, project
 from autopilot.course import OPENING, OUTER, Gate
+from autopilot.sim import scenery as scenery_module
 from autopilot.sim.scenery import Scenery
 from autopilot.vision.scenes import scene
 
@@ -176,3 +177,127 @@ def test_scenes_stay_pixel_identical(seed, test, style, digest):
     made = scene(seed, test=test)
     assert made.style == style
     assert hashlib.sha256(made.image.tobytes()).hexdigest() == digest
+
+
+def digest(scenery):
+    """Checksum of a short film with turning, rolling and pitching."""
+    gates = (gate_ahead(6), gate_ahead(14, 2.0))
+    hashed = hashlib.sha256()
+    for turn in ((0.0, 0.0, 0.0), (0.15, -0.1, 0.05), (0.3, -0.2, 0.2), (0.3, -0.2, 0.2),
+                 (-0.2, 0.1, -0.3), (0.0, 0.0, 0.0)):
+        att = attitude(YAW + turn[0], turn[1], turn[2])
+        hashed.update(scenery.draw(gates, POSITION, att).tobytes())
+    return hashed.hexdigest()
+
+
+@pytest.mark.skipif(platform.machine() != "x86_64", reason="hashes made on x86_64")
+@pytest.mark.parametrize("seed, expected", [(0, "6da6c821b073751c52bf8d52f51b0fde5be3d00afd3aef5dc25510a4483cbd73"), (3, "57a453af16b9c8ed7e3d6377710dfea128c1974386a0f0024bfee12b7593d235")])
+def test_images_without_exposure_stay_pixel_identical(seed, expected):
+    assert digest(Scenery(seed)) == expected
+    assert digest(Scenery(seed, exposure=0.0)) == expected
+
+
+def test_a_drone_that_does_not_turn_gets_unblurred_images():
+    gates = (gate_ahead(6),)
+    sharp, exposed = Scenery(5), Scenery(5, exposure=0.01)
+    for _ in range(4):
+        assert np.array_equal(exposed.draw(gates, POSITION, attitude(YAW)),
+                              sharp.draw(gates, POSITION, attitude(YAW)))
+
+
+@pytest.fixture
+def clean(monkeypatch):
+    """Images without the camera's random effects; returns a list that grows per image."""
+    calls = []
+    monkeypatch.setattr(scenery_module, "camera_effects",
+                        lambda rng, image: calls.append(None) or image)
+    return calls
+
+
+# A gate 12 m along the camera's axis, so that it is in the middle of the image.
+AHEAD = gate_ahead(12, up=12 * np.tan(np.radians(20)))
+LEVEL = attitude(YAW)
+
+
+def turned(yaw_rate, pitch_rate):
+    """Attitude one image before LEVEL for a drone turning at these rates in rad/s."""
+    return attitude(YAW - yaw_rate / 30, -pitch_rate / 30)
+
+
+def motion(before, exposure):
+    """Pixels that AHEAD's centre moves during the exposure, from the camera model."""
+    was, now = (project(AHEAD.center[None], POSITION, q)[0][0] for q in (before, LEVEL))
+    return (now - was) * 30 * exposure
+
+
+def moments(with_gate, without):
+    """Centre and covariance of what the gate adds to the image; blur adds to the latter."""
+    added = with_gate.astype(float) - without
+    added = added[..., np.argmax(np.abs(added.sum(axis=(0, 1))))]
+    v, u = np.indices(added.shape)
+    points = np.stack((u, v), axis=-1)
+    centre = np.einsum("ij,ijk->k", added, points) / added.sum()
+    offsets = points - centre
+    return centre, np.einsum("ij,ijk,ijl->kl", added, offsets, offsets) / added.sum()
+
+
+# (yaw rate, pitch rate, exposure); the last two are diagonal, mirrored to each other.
+TURNS = [(4.5, 0.0, 0.01), (-4.5, 0.0, 0.01), (0.0, 4.5, 0.01), (0.0, -3.0, 0.02),
+         (3.5, 3.5, 0.01), (3.5, -3.5, 0.01)]
+
+
+@pytest.mark.parametrize("yaw_rate, pitch_rate, exposure", TURNS)
+def test_blur_follows_the_turning_and_leaves_corners_in_place(clean, yaw_rate, pitch_rate,
+                                                              exposure):
+    before = turned(yaw_rate, pitch_rate)
+    images = []
+    for gates in ((AHEAD,), ()):
+        exposed = Scenery(0, exposure=exposure)
+        first = exposed.draw(gates, POSITION, before)
+        assert np.array_equal(first, Scenery(0).draw(gates, POSITION, before))
+        images.append((exposed.draw(gates, POSITION, LEVEL),
+                       Scenery(0).draw(gates, POSITION, LEVEL)))
+    assert len(clean) == 8
+    (blurred, sharp), (blurred_back, sharp_back) = images
+    centre, spread = moments(blurred, blurred_back)
+    sharp_centre, sharp_spread = moments(sharp, sharp_back)
+    assert np.linalg.norm(centre - sharp_centre) < 0.5
+
+    values, vectors = np.linalg.eigh(spread - sharp_spread)
+    # A smooth line of length L adds L*L/12 to the variance. A line of whole pixels,
+    # one every `step` along it, adds as much as ((L + step)**2 - step**2) / 12.
+    along = vectors[:, 1]
+    added, step = 12 * max(values[1], 0), 1 / np.abs(along).max()
+    true = motion(before, exposure)
+    error = min(np.linalg.norm(sign * length * along - true) for sign in (1, -1)
+                for length in (np.sqrt(added), np.sqrt(added + step**2) - step))
+    # The diagonal turns are there for the direction; whole pixels cost more on them.
+    assert error < (1.5 if yaw_rate and pitch_rate else 1.0)
+    # A line, not a patch.
+    assert np.sqrt(12 * max(values[0], 0) + 1) - 1 < 1.5
+
+
+def test_the_background_is_blurred_too_and_only_while_turning(clean):
+    exposed, sharp = Scenery(0, exposure=0.01), Scenery(0)
+    exposed.draw((), POSITION, turned(4.5, 0.0))
+    blurred = exposed.draw((), POSITION, LEVEL).astype(float)
+    still = exposed.draw((), POSITION, LEVEL)
+    reference = sharp.draw((), POSITION, LEVEL)
+    assert np.array_equal(still, reference)
+    middle = (slice(100, 260), slice(220, 420))
+    smeared = cv2.blur(reference.astype(np.float32), (15, 1))
+    error = np.abs(blurred - smeared)[middle].mean()
+    assert error < 0.4 * np.abs(blurred - reference)[middle].mean()
+
+
+def test_a_blurred_image_takes_under_20_ms():
+    scenery = Scenery(2, exposure=0.01)
+    gates = tuple(gate_ahead(d, side) for d, side in ((0.5, 1.0), (4, 0.0), (12, 2.0), (20, -3.0)))
+    times = []
+    for i in range(30):
+        att = attitude(YAW + 0.2 * i, 0.1 * (i % 2), 0.1)
+        start = time.perf_counter()
+        scenery.draw(gates, POSITION, att)
+        times.append(time.perf_counter() - start)
+    # The fastest call after the first, which has no blur.
+    assert min(times[1:]) < 0.020

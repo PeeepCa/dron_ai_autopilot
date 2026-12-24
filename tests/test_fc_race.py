@@ -4,7 +4,9 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
+import cv2
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
@@ -88,6 +90,7 @@ class Fakes:
 
     def __init__(self, monkeypatch):
         self.boards, self.gains, self.controlled, self.sensed, self.stepped = [], [], [], [], []
+        self.pilots = []  # (detector, speed)
         self.monkeypatch = monkeypatch
         fakes = self
 
@@ -101,8 +104,9 @@ class Fakes:
                 return STEER
 
         class FakePilot:
-            def __init__(self, detector=None, tilt_gain=10.0):
+            def __init__(self, detector=None, tilt_gain=10.0, speed=4.0):
                 fakes.gains.append(tilt_gain)
+                fakes.pilots.append((detector, speed))
                 self.estimator = self
                 self.found, self.partials = [], []
 
@@ -237,15 +241,18 @@ def test_cut_fails_when_the_drone_is_still_in_the_air_after_15_s(fakes):
     assert board.sent[-1][0] <= 2.5
 
 
-def command_line(monkeypatch, capsys, argv, reason=lambda seed: "finished"):
+def command_line(monkeypatch, capsys, argv, reason=lambda seed: "finished",
+                 times=lambda seed: 26.4, options=None):
     """Exit code, printed text and the flights of `main(argv)` with faked flights."""
     flown = []
 
-    def fake(fc, seed, vision=False, cut=None):
+    def fake(fc, seed, vision=False, cut=None, speed=None, detector=None):
         flown.append((fc, seed, vision, cut))
+        if options is not None:
+            options.append((speed, detector))
         if vision:
-            return VisionResult(seed, reason(seed), 7, 26.4, 1.43, 0.58, 12.0)
-        return Result(seed, reason(seed), 7, 26.4)
+            return VisionResult(seed, reason(seed), 7, times(seed), 1.43, 0.58, 12.0)
+        return Result(seed, reason(seed), 7, times(seed))
 
     monkeypatch.setattr(fc_race, "fly", fake)
     with pytest.raises(SystemExit) as stop:
@@ -297,6 +304,87 @@ def test_missing_program_is_one_line_naming_the_build_script(tmp_path, name):
     assert run.returncode != 0
     line, = (run.stdout + run.stderr).strip().splitlines()
     assert "scripts/build_fc.sh" in line
+
+
+@pytest.mark.parametrize("options, speed, exposure", [
+    ({}, 4.0, 0.0), ({"speed": 6.0}, 6.0, 0.01),
+])
+def test_speed_and_detector_reach_the_pilot_and_the_images(
+        fakes, monkeypatch, options, speed, exposure):
+    exposures = []
+
+    class Watched(fc_race.Scenery):
+        def __init__(self, seed, exposure=0.0):
+            exposures.append(exposure)
+            super().__init__(seed, exposure)
+
+    monkeypatch.setattr(fc_race, "Scenery", Watched)
+    monkeypatch.setattr(fc_race, "VISION_TIME_LIMIT", 2.0)
+    fakes.use("betaflight")
+    detector = object()
+    fc_race.fly("betaflight", SEED, vision=True, detector=detector, **options)
+    assert fakes.pilots == [(detector, speed)]
+    assert exposures == [exposure]
+
+
+@pytest.mark.parametrize("argv, speed", [
+    ([], None), (["--speed", "2"], 2.0), (["--speed", "8"], 8.0),
+])
+def test_the_speed_and_the_average_time_of_the_finished_races(
+        fakes, monkeypatch, capsys, argv, speed):
+    options = []
+    threads = cv2.getNumThreads()
+    try:
+        _, out, _ = command_line(
+            monkeypatch, capsys, ["--fc", "ardupilot", "--vision", "--seeds", "3", *argv],
+            lambda seed: "gate hit" if seed == 1 else "finished",
+            lambda seed: (20.0, 5.0, 23.0)[seed], options)
+    finally:
+        cv2.setNumThreads(threads)
+    assert options == [(speed, None)] * 3
+    summary = out.strip().splitlines()[-1]
+    assert summary.startswith("finished 2/3, 12.0 ms per image")
+    if speed is None:
+        assert "average" not in summary
+    else:
+        assert summary.endswith(", 21.5 s on average")
+
+
+@pytest.mark.parametrize("argv, option", [
+    (["--speed", "6"], "--speed"), (["--gpu"], "--gpu"),
+    (["--vision", "--speed", "1.9"], "--speed"), (["--vision", "--speed", "8.1"], "--speed"),
+    (["--vision", "--speed", "nan"], "--speed"),
+])
+def test_bad_speed_or_gpu_without_vision_is_a_usage_error(
+        fakes, monkeypatch, capsys, argv, option):
+    monkeypatch.setattr(fc_race, "fly", lambda *a, **k: pytest.fail("flew"))
+    with pytest.raises(SystemExit) as stop:
+        fc_race.main(["--fc", "ardupilot", "--seeds", "1", *argv])
+    error = capsys.readouterr().err
+    assert stop.value.code == 2
+    assert option in error and "unrecognized" not in error
+
+
+def test_gpu_gives_the_flights_a_gpu_detector(fakes, monkeypatch, capsys):
+    class Session:
+        def __init__(self, path, providers):
+            pass
+
+        def get_providers(self):
+            return ["CUDAExecutionProvider"]
+
+    runtime = SimpleNamespace(preload_dlls=lambda: None, InferenceSession=Session)
+    monkeypatch.setitem(sys.modules, "onnxruntime", runtime)
+    options = []
+    threads = cv2.getNumThreads()
+    try:
+        code, _, _ = command_line(
+            monkeypatch, capsys, ["--fc", "betaflight", "--vision", "--gpu", "--seeds", "2"],
+            options=options)
+    finally:
+        cv2.setNumThreads(threads)
+    assert code == 0 and len(options) == 2
+    assert all(detector.gpu for _, detector in options)
 
 
 def tilted():

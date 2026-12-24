@@ -22,6 +22,9 @@ These are the direct dependencies. Versions are from `uv.lock`. Licences are fro
 | torchdiffeq (extra `batched`) | 0.2.5 | batched simulation | MIT |
 | roma (extra `batched`) | 1.8.1 | batched simulation | BSD-3-Clause |
 | onnx (extra `train`) | 1.23.2 (Python 3.10), 1.24.0 (3.11 and newer) | export of the trained model | Apache-2.0 |
+| ONNX Runtime, package `onnxruntime-gpu` (extra `gpu`, Linux, Python 3.11 and newer) | 1.32.0 | detector on the GPU | MIT |
+
+The extra `gpu` also installs NVIDIA's CUDA and cuDNN packages (`nvidia-*`, versions in `uv.lock`). They are not open source: they have NVIDIA's own licences (`LicenseRef-NVIDIA-Proprietary`). The `onnxruntime-gpu` licence is from its metadata on pypi.org; NVIDIA's are from the files inside the packages for Python 3.12 on the Jetson (aarch64).
 
 On the Jetson (JetPack 7.2, Python 3.12), torch is the standard PyPI package (2.16.0+cu132).
 

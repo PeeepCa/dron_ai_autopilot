@@ -1,4 +1,4 @@
-"""One race filmed from the drone: `python -m autopilot.video --seed N --out FILE.mp4 [--detect | --vision]`."""
+"""One race filmed from the drone: `python -m autopilot.video --seed N --out FILE.mp4 [--detect | --vision [--speed V]]`."""
 
 import argparse
 import sys
@@ -106,23 +106,10 @@ def record(seed, path, detector=None):
     return result, frames
 
 
-class _LastLooked:
-    """The detector, remembering the image it was last given."""
-
-    def __init__(self, detector):
-        self.detector = detector
-        self.frame = None
-
-    def raw(self, frame):
-        self.frame = frame
-        return self.detector.raw(frame)
-
-
-def record_vision(seed, path, detector=None):
+def record_vision(seed, path, detector=None, speed=None):
     """Fly one race by vision into an MP4; returns its race.VisionResult and the frame count."""
     writer = _writer(path)
     course = random_course(seed)
-    looked = _LastLooked(detector or Detector())
     drawn = deque()  # (image, attitude), from the one last looked at on
     frames = 0
 
@@ -131,12 +118,12 @@ def record_vision(seed, path, detector=None):
         if image is None:
             return
         drawn.append((image, obs.attitude))
-        if looked.frame is None:
+        if pilot.looked is None:
             shown = image.copy()
         else:
-            while drawn[0][0] is not looked.frame:
+            while drawn[0][0] is not pilot.looked:
                 drawn.popleft()
-            shown = looked.frame.copy()
+            shown = pilot.looked.copy()
             _mark_partials(shown, pilot.partials)
             _mark(shown, pilot.found, drawn[0][1], VISION_TEXT_AREA)
         error = np.linalg.norm(pilot.estimator.now()[0] + course.start - obs.exact.position)
@@ -149,7 +136,7 @@ def record_vision(seed, path, detector=None):
         writer.write(shown)
         frames += 1
 
-    result = race.fly_by_vision(seed, detector=looked, on_step=film)
+    result = race.fly_by_vision(seed, detector=detector or Detector(), on_step=film, speed=speed)
     writer.release()
     return result, frames
 
@@ -161,7 +148,10 @@ def main(argv=None, detector=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--detect", action="store_true", help="draw the gates the detector finds")
     mode.add_argument("--vision", action="store_true", help="film a flight by vision")
+    parser.add_argument("--speed", type=float, help="top speed in m/s, 2 to 8, with 10 ms exposure")
     args = parser.parse_args(argv)
+    if args.speed is not None and not (args.vision and 2 <= args.speed <= 8):
+        parser.error("--speed needs --vision and must be from 2 to 8")
 
     hits = []
     detect = None
@@ -174,7 +164,7 @@ def main(argv=None, detector=None):
             return found
 
     if args.vision:
-        result, frames = record_vision(args.seed, args.out, detector)
+        result, frames = record_vision(args.seed, args.out, detector, args.speed)
     else:
         result, frames = record(args.seed, args.out, detect)
     print(f"seed {result.seed}: {result.reason}, {result.gates} gates in {result.time:.2f} s, "

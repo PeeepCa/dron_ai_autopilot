@@ -1,4 +1,4 @@
-"""Gate detector: training maps, their decoding, and the network run by OpenCV."""
+"""Gate detector: training maps, their decoding, and the network run by OpenCV or on CUDA."""
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -90,13 +90,28 @@ def decode(raw):
 class Detector:
     """Runs the ONNX network on one 640x360 BGR frame."""
 
-    def __init__(self, path=MODEL):
-        self.net = cv2.dnn.readNetFromONNX(str(path))
+    def __init__(self, path=MODEL, gpu=False):
+        self.gpu = gpu
+        if not gpu:
+            self.net = cv2.dnn.readNetFromONNX(str(path))
+            return
+        missing = "no CUDA for the detector; install the GPU extra with `--extra gpu`"
+        try:
+            import onnxruntime
+        except ImportError as error:
+            raise RuntimeError(missing) from error
+        onnxruntime.preload_dlls()
+        self.session = onnxruntime.InferenceSession(str(path), providers=["CUDAExecutionProvider"])
+        if "CUDAExecutionProvider" not in self.session.get_providers():
+            raise RuntimeError(missing)
 
     def raw(self, image):
         """The network's output (20, 96, 160) for one frame."""
         padded = cv2.copyMakeBorder(image, 0, SIZE[0] - camera.HEIGHT, 0, 0, cv2.BORDER_CONSTANT)
-        self.net.setInput(cv2.dnn.blobFromImage(padded, 1 / 255))
+        blob = cv2.dnn.blobFromImage(padded, 1 / 255)
+        if self.gpu:
+            return self.session.run(None, {self.session.get_inputs()[0].name: blob})[0][0]
+        self.net.setInput(blob)
         return self.net.forward()[0]
 
     def __call__(self, image):

@@ -10,7 +10,7 @@ autopilot/estimator.py   position, gates from sightings
 autopilot/pilot.py       flies by vision
 autopilot/race.py        races; video.py films
 autopilot/camera.py      projection, gate images
-autopilot/vision/        training, ONNX detector, pose, evaluation
+autopilot/vision/        training, CPU/GPU detector, pose, evaluation
 autopilot/dcl/           official UDP interface
 autopilot/fc/            ArduPilot, Betaflight, races
 models/                  detector

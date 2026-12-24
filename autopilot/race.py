@@ -1,4 +1,4 @@
-"""Races by seed: `python -m autopilot.race [--vision] [--start N] --seeds N`."""
+"""Races by seed: `python -m autopilot.race [--vision [--speed V] [--gpu]] [--start N] --seeds N`."""
 
 import argparse
 import multiprocessing
@@ -7,19 +7,22 @@ import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 
 import cv2
 import numpy as np
 
-from autopilot.controller import Controller
+from autopilot.controller import CRUISE, Controller
 from autopilot.course import Tracker, random_course
 from autopilot.pilot import VisionPilot
 from autopilot.sim.rotorpy_link import RotorpyLink
 from autopilot.sim.scenery import Scenery
 from autopilot.sim.sensors import Sensors
+from autopilot.vision.detector import Detector
 
 TIME_LIMIT = 480.0  # s of simulation
 VISION_TIME_LIMIT = 120.0
+EXPOSURE = 0.01  # s, at a chosen speed
 
 
 @dataclass(frozen=True)
@@ -74,15 +77,16 @@ def fly(seed, controller=None, on_step=None):
             return Result(seed, reason, tracker.next_gate, obs.time)
 
 
-def fly_by_vision(seed, detector=None, on_step=None):
+def fly_by_vision(seed, detector=None, on_step=None, speed=None):
     """One race by images and motion samples; exact state only feeds the simulator and score.
 
     `on_step(obs, tracker, pilot, image)` sees the start and every physics step.
     """
     course = random_course(seed)
     link = _link(seed, course)
-    sensors, scenery = Sensors(seed), Scenery(seed)
-    tracker, pilot = Tracker(course), VisionPilot(detector)
+    sensors, scenery = Sensors(seed), Scenery(seed, 0.0 if speed is None else EXPOSURE)
+    tracker = Tracker(course)
+    pilot = VisionPilot(detector, speed=CRUISE if speed is None else speed)
     obs = link.observe()
     reason = frame_time = None
     worst, image_times = 0.0, []
@@ -114,28 +118,44 @@ def fly_by_vision(seed, detector=None, on_step=None):
                         worst, error, 1000 * float(np.median(image_times)))
 
 
+def _fly_on_gpu(seed, speed):
+    return fly_by_vision(seed, detector=Detector(gpu=True), speed=speed)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seeds", type=int, required=True, help="fly N seeds")
     parser.add_argument("--start", type=int, default=0, help="the first seed")
     parser.add_argument("--vision", action="store_true", help="fly by images and motion samples")
+    parser.add_argument("--speed", type=float, help="top speed in m/s, 2 to 8, with 10 ms exposure")
+    parser.add_argument("--gpu", action="store_true", help="run the detector with CUDA")
     args = parser.parse_args(argv)
     if args.seeds < 1:
         parser.error("--seeds must be at least 1")
     if args.start < 0:
         parser.error("--start must be at least 0")
+    if args.speed is not None and not (args.vision and 2 <= args.speed <= 8):
+        parser.error("--speed needs --vision and must be from 2 to 8")
+    if args.gpu and not args.vision:
+        parser.error("--gpu needs --vision")
     workers = {}
     if args.vision and args.seeds > 1:
         # The races share the cores, so each worker gets one BLAS and one OpenCV thread.
         os.environ["OPENBLAS_NUM_THREADS"] = os.environ["OMP_NUM_THREADS"] = "1"
         workers = {"initializer": cv2.setNumThreads, "initargs": (1,)}
 
-    finished, image_times = 0, []
+    race = fly
+    if args.vision:
+        race = partial(_fly_on_gpu if args.gpu else fly_by_vision, speed=args.speed)
+
+    finished, image_times, times = 0, [], []
     seeds = range(args.start, args.start + args.seeds)
     context = multiprocessing.get_context("spawn")
     with ProcessPoolExecutor(mp_context=context, **workers) as pool:
-        for result in pool.map(fly_by_vision if args.vision else fly, seeds):
+        for result in pool.map(race, seeds):
             finished += result.reason == "finished"
+            if result.reason == "finished":
+                times.append(result.time)
             if args.vision:
                 image_times.append(result.image_ms)
                 print(f"seed {result.seed}: {result.reason}, {result.gates} gates, "
@@ -146,6 +166,8 @@ def main(argv=None):
     summary = f"finished {finished}/{args.seeds}"
     if args.vision:
         summary += f", {np.median(image_times):.1f} ms per image"
+    if args.speed is not None and times:
+        summary += f", {np.mean(times):.1f} s on average"
     print(summary)
     needed = 95 if args.vision else 100  # percent
     sys.exit(100 * finished < needed * args.seeds)

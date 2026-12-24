@@ -2,6 +2,7 @@ import base64
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
 import cv2
 import numpy as np
@@ -245,3 +246,66 @@ def test_default_model_is_beside_the_package(monkeypatch):
     Detector()
     root = Path(detector.__file__).resolve().parents[2]
     assert [Path(p).resolve() for p in opened] == [root / "models" / "gates.onnx"]
+
+
+def fake_onnxruntime(monkeypatch, providers=("CUDAExecutionProvider", "CPUExecutionProvider")):
+    """A stand-in module whose session gives twice OpenCV's output, to tell the two apart."""
+    module = ModuleType("onnxruntime")
+    module.calls = []
+
+    class InferenceSession:
+        def __init__(self, path, sess_options=None, providers=None):
+            module.calls.append(("session", path, providers))
+            self.net = cv2.dnn.readNetFromONNX(path)
+
+        def get_providers(self):
+            return list(providers_got)
+
+        def get_inputs(self):
+            return [SimpleNamespace(name="x")]
+
+        def get_outputs(self):
+            return [SimpleNamespace(name="y")]
+
+        def run(self, output_names, input_feed, run_options=None):
+            assert output_names in (None, ["y"]) and list(input_feed) == ["x"]
+            blob = input_feed["x"]
+            assert blob.dtype == np.float32 and blob.shape == (1, 3, 384, 640)
+            self.net.setInput(blob)
+            return [2 * self.net.forward()]
+
+    providers_got = providers
+    module.InferenceSession = InferenceSession
+    module.preload_dlls = lambda: module.calls.append(("preload",))
+    monkeypatch.setitem(sys.modules, "onnxruntime", module)
+    return module
+
+
+@pytest.fixture
+def model(tmp_path):
+    path = tmp_path / "stub.onnx"
+    path.write_bytes(STUB)
+    return path
+
+
+def test_gpu_detector_runs_the_same_file_on_cuda(model, monkeypatch):
+    image = painted(square((134.0, 310.0), 64.0), 255)
+    expected = Detector(model).raw(image)
+    fake = fake_onnxruntime(monkeypatch)
+    found = Detector(model, gpu=True).raw(image)
+    assert fake.calls == [("preload",), ("session", str(model), ["CUDAExecutionProvider"])]
+    assert found.shape == (20, 96, 160)
+    np.testing.assert_allclose(found, 2 * expected, atol=1e-5)
+
+
+def test_gpu_without_the_package_names_the_extra(model, monkeypatch):
+    monkeypatch.setitem(sys.modules, "onnxruntime", None)  # importing it now fails
+    Detector(model)
+    with pytest.raises(RuntimeError, match="--extra gpu"):
+        Detector(model, gpu=True)
+
+
+def test_gpu_session_without_cuda_is_refused(model, monkeypatch):
+    fake_onnxruntime(monkeypatch, providers=("CPUExecutionProvider",))
+    with pytest.raises(RuntimeError, match="--extra gpu"):
+        Detector(model, gpu=True)
