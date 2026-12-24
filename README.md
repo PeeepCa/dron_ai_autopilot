@@ -106,7 +106,7 @@ It takes about 30 minutes on 4 CPU cores. When tuning, add `--start 1000` to use
 
 The controller brakes before a gate only as much as it needs to come within 0.3 m of the gate's centre line. Within 0.3 m it does not brake.
 
-**Measured on Linux (x86_64) at 4 m/s: @V4@ of 20 races finished** (seeds 0 to 19). The drone steers by gates it has just seen, so the position error matters less than it looks. A race repeats exactly only with the same Python and package versions; tiny rounding differences can change a race.
+**Measured on Linux (x86_64) at 4 m/s: 20 of 20 races finished** (seeds 0 to 19). The drone steers by gates it has just seen, so the position error matters less than it looks. A race repeats exactly only with the same Python and package versions; tiny rounding differences can change a race.
 
 With `--seeds 1`, the vision race uses all cores for the detector, so its time per picture shows what the computer can do. Several races share the cores.
 
@@ -118,9 +118,9 @@ Details: [specs/fly-by-vision.md](specs/fly-by-vision.md).
 - `--gpu` runs the detector with CUDA. It needs `--vision`, the extra `gpu` and Python 3.11 or newer, on Linux. If CUDA cannot be used, the program stops with an error. It was tried only on the Jetson.
 - Both options work with `autopilot.race` and `autopilot.fc.race`. The video has `--speed` only.
 
-**Measured on a 4-core Linux PC:** `uv run python -m autopilot.race --vision --speed 8 --seeds 100` finished **@V8@ of 100** races, in @T8@ s on average. Before the softer braking (2026-12-23) it was 99 of 100, in 18.3 s.
+**Measured on a 4-core Linux PC:** `uv run python -m autopilot.race --vision --speed 8 --seeds 100` finished **95 of 100** races, in 17.1 s on average. Before the softer braking (2026-12-23) it was 99 of 100, in 18.3 s.
 
-Through the flight controllers at 6 m/s (seeds 0 to 9, `autopilot.fc.race --vision --speed 6`): **ArduPilot @FA@ of 10, Betaflight @FB@ of 10**. These race times include a wait on the start stand, so they are not comparable with the times above.
+Through the flight controllers at 6 m/s (seeds 0 to 9, `autopilot.fc.race --vision --speed 6`): **ArduPilot 10 of 10, Betaflight 10 of 10**. These race times include a wait on the start stand, so they are not comparable with the times above.
 
 **Do not use 8 m/s through a flight controller**; 6 m/s is the speed we require there. With the old braking, 8 m/s finished 4 of 10 (ArduPilot) and 7 of 10 (Betaflight).
 
@@ -157,11 +157,11 @@ uv run --python 3.12 --extra places python -m autopilot.video --vision --speed 6
 
 | Place | Finished | Drawing, per picture |
 |---|---|---|
-| train | @PT@ of 10 | 12 ms |
-| truck | @PK@ of 10 | 17 ms |
-| playroom | @PP@ of 10 | 20 ms |
+| train | 10 of 10 | 12 ms |
+| truck | 9 of 10 | 17 ms |
+| playroom | 9 of 10 | 20 ms |
 
-The remaining failures come from gates seen only in part near the drone.
+In both failed races the drone nearly stopped, saw the next gate only in part or not at all, lost its exact position and then hit the gate.
 
 **Not proven:**
 
