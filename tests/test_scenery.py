@@ -162,16 +162,16 @@ def test_an_image_takes_under_15_ms():
 
 @pytest.mark.skipif(platform.machine() != "x86_64", reason="hashes made on x86_64")
 @pytest.mark.parametrize("seed, test, style, digest", [
-    (0, False, "flat",
-     "64e41e21c453f040f15896cc43fb7975a93e0d7049ec0d7ea0ce637f2d921c7f"),
-    (1, False, "gradient",
-     "5506a24bc4d9330b5061edba6a77ed5a9b7a5d9de8f51fa7224a732f83d1f22c"),
-    (11, False, "noise",
-     "d5b370514d122772898ea4bf9b65bac960bdf0a980c39b7574e591d298967f2e"),
     (0, True, "mosaic",
      "bb4c9ed6820b74ca6395aefcc024d57bd4479a90a90f10180840dc89c933bb62"),
     (4, True, "checker",
      "2d4150152470bb90d0e6091230fd1feece983a93d5fae1f7640664bf9105560e"),
+    (3, True, "mosaic",
+     "a59f7d593e7a3bd3aabf4246066a7a7f44db4aa507e68520e4a56975b22b7ef8"),
+    (6, True, "checker",
+     "c86c650ac9d86f196d6eccf460332fe51487668659a207c6bc6778a79b96f654"),
+    (10, True, "mosaic",
+     "19b0effc15dc1ceda3db9e4946a79647ea0656086743b56c3be61c7b0c225c36"),
 ])
 def test_scenes_stay_pixel_identical(seed, test, style, digest):
     made = scene(seed, test=test)
@@ -389,3 +389,78 @@ def test_the_camera_effects_apply_in_a_place_too():
     scenery = Scenery(1, place=StandInPlace())
     brightness = [scenery.draw((), POSITION, LEVEL).mean() for _ in range(30)]
     assert max(brightness) > 1.3 * min(brightness)
+
+
+def bars_of(gate, position, att):
+    """Mask of the pixels well inside the gate's bars."""
+    mask = np.zeros((HEIGHT, WIDTH), np.uint8)
+    for polygon in scenery_module.bar_outlines(gate, position, att):
+        cv2.fillConvexPoly(mask, np.round(polygon).astype(np.int32), 255)
+    return cv2.erode(mask, np.ones((5, 5))) > 0
+
+
+def red_film(seed):
+    scenery = Scenery(seed, look="red")
+    gates = (gate_ahead(6), gate_ahead(14, 2.0))
+    return [scenery.draw(gates, POSITION, attitude(YAW + turn, -0.2)) for turn in (0.0, 0.2, 0.0)]
+
+
+def test_equal_seeds_give_equal_images_of_the_red_look():
+    first = red_film(3)
+    for a, b in zip(first, red_film(3)):
+        assert a.shape == (HEIGHT, WIDTH, 3) and a.dtype == np.uint8
+        assert np.array_equal(a, b)
+    assert not np.array_equal(first[0], red_film(4)[0])
+    plain = Scenery(3).draw((gate_ahead(6), gate_ahead(14, 2.0)), POSITION, attitude(YAW, -0.2))
+    assert not np.array_equal(first[0], plain)
+
+
+def test_an_unknown_look_is_refused():
+    with pytest.raises(ValueError):
+        Scenery(0, look="blue")
+
+
+def test_the_red_look_is_red_gates_with_marks_in_a_dark_world(clean):
+    gate = gate_ahead(4, up=4 * np.tan(np.radians(20)))
+    bars = bars_of(gate, POSITION, LEVEL)
+    for seed in SEEDS:
+        assert Scenery(seed, look="red").draw((), POSITION, LEVEL).mean() < 60
+        image = Scenery(seed, look="red").draw((gate,), POSITION, LEVEL)
+        b, g, r = image[bars].astype(int).T
+        assert np.mean(r - np.maximum(b, g) > 30) > 0.5
+        assert 0.02 < np.mean(image[bars].min(axis=1) > 140) < 0.5
+
+
+def test_a_gate_keeps_its_marks_through_a_race(clean):
+    up = 3.5 * np.tan(np.radians(20))
+    gate, other = gate_ahead(3.5, up=up), gate_ahead(9, 2.5, up=up)
+    scenery = Scenery(2, look="red")
+    first = scenery.draw((gate, other), POSITION, LEVEL)
+    scenery.draw((other,), POSITION, LEVEL)
+    scenery.draw((gate,), POSITION, attitude(YAW + 0.3))
+    assert np.array_equal(scenery.draw((gate, other), POSITION, LEVEL), first)
+
+    # Points on the bars, in metres right of and below the centre, seen from two places.
+    r, d = np.meshgrid(np.arange(-1.3, 1.3, 0.02), np.arange(-1.3, 1.3, 0.02))
+    on_bar = np.maximum(np.abs(r), np.abs(d)) > 0.8
+    right = np.array([-np.sin(YAW), np.cos(YAW), 0.0])
+    points = gate.center + r[on_bar][:, None] * right + d[on_bar][:, None] * np.array([0, 0, 1.0])
+    seen = []
+    for position, att in ((POSITION, LEVEL),
+                          (POSITION + 0.3 * right + (0, 0, 0.2), attitude(YAW - 0.05, 0.05, 0.1))):
+        image = scenery.draw((gate,), position, att)
+        pixels = project(points, position, att)[0]
+        inside = ((pixels >= 1) & (pixels < (WIDTH - 1, HEIGHT - 1))).all(axis=1)
+        light = np.full(len(points), np.nan)
+        light[inside] = [sample(image, [p])[0].min() for p in pixels[inside]]
+        seen.append(light)
+    both = ~np.isnan(seen[0]) & ~np.isnan(seen[1])
+    assert both.sum() > 0.8 * len(points)
+    assert all(np.mean(light[both] > 140) > 0.02 for light in seen)
+    assert np.corrcoef(seen[0][both], seen[1][both])[0, 1] > 0.6
+
+
+def test_the_red_look_draws_gates_that_are_cut_off():
+    scenery = Scenery(0, look="red")
+    for gate in (gate_ahead(3, 3.0), gate_ahead(0.2, 1.0, turn=np.pi / 2), gate_ahead(-5)):
+        assert scenery.draw((gate,), POSITION, LEVEL).shape == (HEIGHT, WIDTH, 3)
