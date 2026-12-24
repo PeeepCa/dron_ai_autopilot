@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from autopilot import race
-from autopilot.course import random_course
+from autopilot.course import Course, Gate, random_course
 from autopilot.types import Command
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -241,9 +241,9 @@ def test_images_have_no_gates_while_they_are_hidden(monkeypatch):
             return 0.2 <= time < 0.4
 
     class Watched(race.Scenery):
-        def __init__(self, seed, exposure=0.0):
+        def __init__(self, seed, exposure=0.0, place=None):
             seeds.append(seed)
-            super().__init__(seed, exposure)
+            super().__init__(seed, exposure, place)
 
         def draw(self, gates, position, attitude):
             draws.append((len(gates), np.array(position)))
@@ -314,7 +314,8 @@ def vision_results(monkeypatch, failed=(), image_ms=lambda seed: 12.0,
     """Fake `fly_by_vision`; returns the seeds it was asked to fly."""
     flown = []
 
-    def fake(seed, detector=None, on_step=None, speed=None):
+    def fake(seed, detector=None, on_step=None, speed=None, place=None):
+        assert place is None, "a place without --place"
         flown.append(seed)
         if options is not None:
             options.append((speed, detector))
@@ -418,9 +419,9 @@ def test_a_chosen_speed_reaches_the_pilot_and_blurs_the_images(
     exposures = []
 
     class Watched(race.Scenery):
-        def __init__(self, seed, exposure=0.0):
+        def __init__(self, seed, exposure=0.0, place=None):
             exposures.append(exposure)
-            super().__init__(seed, exposure)
+            super().__init__(seed, exposure, place)
 
     monkeypatch.setattr(race, "Scenery", Watched)
     _, pilot, _ = by_vision(monkeypatch, limit=0.1, **options)
@@ -496,3 +497,136 @@ def test_gpu_gives_the_flights_a_gpu_detector_made_in_the_worker(monkeypatch, ca
     assert len(options) == 2
     assert all(detector.gpu for _, detector in options)
     assert sessions and not early, "the detector belongs to the worker, not the parent"
+
+
+# Races in a place, with a stand-in for the scan: a gray wall too far away to hide anything.
+
+
+class StandInPlace:
+    """What a race asks of a Place: images with distances, and a course by the seed."""
+
+    def __init__(self):
+        self.seeds, self.draws = [], 0
+
+    def draw(self, position, attitude):
+        self.draws += 1
+        return np.full((360, 640, 3), 90, np.uint8), np.full((360, 640), np.inf)
+
+    def course(self, seed):
+        """Two gates straight ahead, away from where the random courses start."""
+        self.seeds.append(seed)
+        yaw = 1.0
+        start, ahead = np.array([5.0, -3.0, -2.0]), np.array([np.cos(yaw), np.sin(yaw), 0.0])
+        return Course(start, yaw, tuple(Gate(start + d * ahead, yaw) for d in (8.0, 16.0)))
+
+
+def test_a_whole_race_by_vision_in_a_place():
+    place, seen = StandInPlace(), []
+
+    def on_step(obs, tracker, pilot, image):
+        seen.append((obs.exact.position, image))
+
+    result = race.fly_by_vision(0, on_step=on_step, place=place)
+
+    assert (result.seed, result.reason, result.gates) == (0, "finished", 2)
+    assert set(place.seeds) == {0}
+    assert seen[0][0] == pytest.approx(place.course(0).start)
+    assert place.draws >= sum(image is not None for _, image in seen) > 30
+    # The estimate is counted from the place's start.
+    assert result.worst_error < 3
+
+
+@pytest.mark.parametrize("speed, exposure", [(None, 0.0), (6.0, 0.01)])
+def test_a_place_and_a_speed_reach_the_images(monkeypatch, speed, exposure):
+    made = []
+
+    class Watched(race.Scenery):
+        def __init__(self, seed, exposure=0.0, place=None):
+            made.append((exposure, place))
+            super().__init__(seed, exposure, place)
+
+    monkeypatch.setattr(race, "Scenery", Watched)
+    place = StandInPlace()
+    by_vision(monkeypatch, limit=0.1, place=place, speed=speed)
+    assert made == [(exposure, place)]
+    assert place.draws > 0
+
+
+def place_races(monkeypatch, capsys, argv, failed=()):
+    """`main(argv)` with faked flights and place: exit code, lines, names asked for, flights."""
+    names, flights = [], []
+
+    def make(name):
+        names.append(name)
+        return StandInPlace()
+
+    def fake(seed, detector=None, on_step=None, speed=None, place=None):
+        flights.append((seed, detector, speed, place))
+        reason = "gate hit" if seed in failed else "finished"
+        return race.VisionResult(seed, reason, 7, 20.0 + seed, 1.43, 0.58, 12.0)
+
+    monkeypatch.setattr(race, "Place", make)
+    monkeypatch.setattr(race, "fly_by_vision", fake)
+    # The scan is on the graphics chip: no worker processes.
+    monkeypatch.setattr(race, "ProcessPoolExecutor",
+                        lambda *args, **kwargs: pytest.fail("made a process pool"))
+    with pytest.raises(SystemExit) as stop:
+        race.main(argv)
+    return stop.value.code or 0, capsys.readouterr().out.strip().splitlines(), names, flights
+
+
+@pytest.mark.parametrize("seeds", [1, 3])
+def test_the_seeds_in_a_place_are_flown_in_one_process_with_one_place(monkeypatch, capsys, seeds):
+    code, lines, names, flights = place_races(
+        monkeypatch, capsys,
+        ["--vision", "--place", "train", "--start", "4", "--seeds", str(seeds)], failed=(5,))
+    assert names == ["train"]
+    assert [seed for seed, *_ in flights] == list(range(4, 4 + seeds))
+    place = flights[0][3]
+    assert isinstance(place, StandInPlace)
+    assert all(flight[1:] == (None, None, place) for flight in flights)
+    assert code == (seeds > 1)
+    assert len(lines) == seeds + 1
+    assert lines[-1] == f"finished {seeds - (seeds > 1)}/{seeds}, 12.0 ms per image"
+
+
+def test_place_speed_and_gpu_are_all_passed_on(monkeypatch, capsys):
+    class Session:
+        def __init__(self, path, providers):
+            pass
+
+        def get_providers(self):
+            return ["CUDAExecutionProvider"]
+
+    runtime = SimpleNamespace(preload_dlls=lambda: None, InferenceSession=Session)
+    monkeypatch.setitem(sys.modules, "onnxruntime", runtime)
+    code, lines, names, flights = place_races(
+        monkeypatch, capsys,
+        ["--vision", "--place", "truck", "--speed", "6", "--gpu", "--seeds", "2"])
+    assert code == 0
+    assert names == ["truck"]
+    assert [(seed, speed) for seed, _, speed, _ in flights] == [(0, 6.0), (1, 6.0)]
+    assert all(detector.gpu for _, detector, _, _ in flights)
+    assert all(isinstance(place, StandInPlace) and place is flights[0][3]
+               for *_, place in flights)
+    assert lines[-1].endswith(", 20.5 s on average")
+
+
+def test_no_place_is_made_without_the_option(monkeypatch, capsys):
+    monkeypatch.setattr(race, "Place", lambda name: pytest.fail("made a place"))
+    flown = vision_results(monkeypatch)
+    code, _ = command_line(monkeypatch, capsys, ["--vision", "--seeds", "2"])
+    assert (code, flown) == (0, [0, 1])
+
+
+def test_place_needs_vision(monkeypatch, capsys):
+    usage_error(monkeypatch, capsys, ["--place", "train"], "--place")
+
+
+def test_an_unknown_place_is_a_usage_error(monkeypatch, capsys):
+    usage_error(monkeypatch, capsys, ["--vision", "--place", "nowhere"], "train, truck")
+
+
+def test_a_missing_scan_is_a_usage_error(monkeypatch, capsys):
+    monkeypatch.delenv("PLACES_DIR", raising=False)
+    usage_error(monkeypatch, capsys, ["--vision", "--place", "train"], "PLACES_DIR")

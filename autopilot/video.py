@@ -1,4 +1,4 @@
-"""One race filmed from the drone: `python -m autopilot.video --seed N --out FILE.mp4 [--detect | --vision [--speed V]]`."""
+"""One race filmed from the drone: `python -m autopilot.video --seed N --out FILE.mp4 [--detect | --vision [--speed V] [--place NAME]]`."""
 
 import argparse
 import sys
@@ -9,6 +9,7 @@ import numpy as np
 
 from autopilot import camera, race
 from autopilot.course import random_course
+from autopilot.sim.place import Place
 from autopilot.vision.detector import Detector
 from autopilot.vision.pose import locate
 
@@ -106,10 +107,10 @@ def record(seed, path, detector=None):
     return result, frames
 
 
-def record_vision(seed, path, detector=None, speed=None):
+def record_vision(seed, path, detector=None, speed=None, place=None):
     """Fly one race by vision into an MP4; returns its race.VisionResult and the frame count."""
     writer = _writer(path)
-    course = random_course(seed)
+    course = place.course(seed) if place else random_course(seed)
     drawn = deque()  # (image, attitude), from the one last looked at on
     frames = 0
 
@@ -136,7 +137,8 @@ def record_vision(seed, path, detector=None, speed=None):
         writer.write(shown)
         frames += 1
 
-    result = race.fly_by_vision(seed, detector=detector or Detector(), on_step=film, speed=speed)
+    result = race.fly_by_vision(seed, detector=detector or Detector(), on_step=film, speed=speed,
+                                place=place)
     writer.release()
     return result, frames
 
@@ -149,9 +151,18 @@ def main(argv=None, detector=None):
     mode.add_argument("--detect", action="store_true", help="draw the gates the detector finds")
     mode.add_argument("--vision", action="store_true", help="film a flight by vision")
     parser.add_argument("--speed", type=float, help="top speed in m/s, 2 to 8, with 10 ms exposure")
+    parser.add_argument("--place", metavar="NAME", help="race in the 3D scan of a real place")
     args = parser.parse_args(argv)
     if args.speed is not None and not (args.vision and 2 <= args.speed <= 8):
         parser.error("--speed needs --vision and must be from 2 to 8")
+    place = None
+    if args.place is not None:
+        if not args.vision:
+            parser.error("--place needs --vision")
+        try:
+            place = Place(args.place)
+        except (ValueError, RuntimeError) as error:
+            parser.error(str(error))
 
     hits = []
     detect = None
@@ -164,7 +175,7 @@ def main(argv=None, detector=None):
             return found
 
     if args.vision:
-        result, frames = record_vision(args.seed, args.out, detector, args.speed)
+        result, frames = record_vision(args.seed, args.out, detector, args.speed, place)
     else:
         result, frames = record(args.seed, args.out, detect)
     print(f"seed {result.seed}: {result.reason}, {result.gates} gates in {result.time:.2f} s, "
