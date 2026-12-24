@@ -15,6 +15,13 @@ dev = ["pytest"]
 batched = ["torch", "torchdiffeq", "roma"]
 train = ["torch", "onnx"]
 gpu = ["onnxruntime-gpu[cuda,cudnn]>=1.32; python_version >= '3.11' and sys_platform == 'linux'"]
+places = [
+    "gsplat>=1.5.3; python_version >= '3.11' and sys_platform == 'linux'",
+    "torch; python_version >= '3.11' and sys_platform == 'linux'",
+    "ninja; python_version >= '3.11' and sys_platform == 'linux'",
+    "packaging; python_version >= '3.11' and sys_platform == 'linux'",
+    "setuptools; python_version >= '3.11' and sys_platform == 'linux'",
+]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

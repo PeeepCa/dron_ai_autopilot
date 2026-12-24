@@ -41,3 +41,7 @@ One line per project term, so agents and humans use the same words:
 - lockstep: the flight controller's program and our physics wait for each other at every step
 - cut: a test that stops all commands in flight
 - exposure: how long the camera collects light for one image; turning during it blurs the image
+- place: a 3D scan of a real place in which races are drawn, with its place file
+- place file: the scale, ground and upward direction of a place, and where the scan comes from
+- splat: one of the small coloured blobs a scan is made of
+- free air: the parts of a place at least 1.2 m away from scanned things

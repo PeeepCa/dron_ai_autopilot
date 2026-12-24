@@ -301,3 +301,91 @@ def test_a_blurred_image_takes_under_20_ms():
         times.append(time.perf_counter() - start)
     # The fastest call after the first, which has no blur.
     assert min(times[1:]) < 0.020
+
+
+class StandInPlace:
+    """A striped place, everywhere `distance` m away; remembers how it was drawn."""
+
+    def __init__(self, distance=np.inf):
+        stripes = np.where(np.arange(WIDTH) // 8 % 2, 200, 40).astype(np.uint8)
+        self.image = np.repeat(np.tile(stripes, (HEIGHT, 1))[..., None], 3, axis=2)
+        self.distance = np.full((HEIGHT, WIDTH), distance, float)
+        self.calls = []
+
+    def draw(self, position, attitude):
+        self.calls.append((np.array(position), np.array(attitude)))
+        return self.image.copy(), self.distance.copy()
+
+
+def in_place(distance, gates, att=LEVEL, seed=0):
+    return Scenery(seed, place=StandInPlace(distance)).draw(gates, POSITION, att)
+
+
+def depth_of(gate, att=LEVEL):
+    """Depth in m of the gate's centre along the camera axis."""
+    return project(gate.center[None], POSITION, att)[1][0]
+
+
+def test_with_a_place_its_image_is_the_background(clean):
+    place = StandInPlace()
+    image = Scenery(0, place=place).draw((), POSITION, LEVEL)
+    assert np.array_equal(image, place.image)
+    (position, att), = place.calls
+    assert np.array_equal(position, POSITION) and np.array_equal(att, LEVEL)
+
+
+def test_gates_in_a_place_look_as_elsewhere(clean):
+    gate = gate_ahead(6, turn=0.35)
+    scenery = Scenery(0, place=StandInPlace())
+    expected = StandInPlace().image
+    for polygon, shade in zip(scenery_module.bar_outlines(gate, POSITION, LEVEL),
+                              scenery_module._SHADES):
+        cv2.fillConvexPoly(expected, np.round(polygon * 16).astype(np.int32),
+                           (scenery._color * shade).tolist(), cv2.LINE_AA, 4)
+    image = scenery.draw((gate,), POSITION, LEVEL)
+    # A few levels of rounding, as the bars may be blended by hand.
+    assert np.abs(image.astype(int) - expected).max() <= 3
+
+
+def test_a_nearer_scan_hides_a_gate_and_a_farther_one_does_not(clean):
+    # Off the camera's axis, where the depth along it is less than the straight distance.
+    gate = gate_ahead(6, side=3.0)
+    depth, straight = depth_of(gate), np.linalg.norm(gate.center - POSITION)
+    assert straight - depth > 0.5
+    empty = StandInPlace().image
+    drawn = in_place(np.inf, (gate,))
+    assert not np.array_equal(drawn, empty)
+    assert np.array_equal(in_place(depth + 0.1, (gate,)), drawn)
+    assert np.array_equal(in_place(depth - 0.1, (gate,)), empty)
+
+
+def test_a_gate_is_hidden_only_where_the_scan_is_nearer(clean):
+    gate = gate_ahead(6)
+    drawn = in_place(np.inf, (gate,))
+    place = StandInPlace()
+    place.distance[:, :WIDTH // 2] = 2.0
+    image = Scenery(0, place=place).draw((gate,), POSITION, LEVEL)
+    left, right = np.s_[:, :WIDTH // 2], np.s_[:, WIDTH // 2:]
+    assert not np.array_equal(drawn[left], place.image[left])
+    assert np.array_equal(image[left], place.image[left])
+    assert np.array_equal(image[right], drawn[right])
+
+
+def test_each_gate_is_hidden_by_its_own_depth(clean):
+    near, far = gate_ahead(5, -1.0), gate_ahead(12, 1.5)
+    between = (depth_of(near) + depth_of(far)) / 2
+    assert np.array_equal(in_place(between, (far, near)), in_place(np.inf, (near,)))
+
+
+def test_an_image_in_a_place_is_blurred_while_turning(clean):
+    exposed = Scenery(0, exposure=0.01, place=StandInPlace())
+    first = exposed.draw((), POSITION, turned(4.5, 0.0))
+    assert np.array_equal(first, StandInPlace().image)
+    blurred = exposed.draw((), POSITION, LEVEL)
+    assert blurred[100:260, 220:420].std() < 0.6 * first[100:260, 220:420].std()
+
+
+def test_the_camera_effects_apply_in_a_place_too():
+    scenery = Scenery(1, place=StandInPlace())
+    brightness = [scenery.draw((), POSITION, LEVEL).mean() for _ in range(30)]
+    assert max(brightness) > 1.3 * min(brightness)

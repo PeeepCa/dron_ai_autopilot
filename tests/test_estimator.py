@@ -214,10 +214,20 @@ def test_two_gates_6_m_apart_are_kept_apart(second):
 
 def test_a_gate_missing_from_view_is_forgotten():
     hover = Hover()
-    hover.images(8, REAL, OTHER)
+    hover.images(12, REAL, OTHER)
     (real,), (false,) = hover.near(REAL), hover.near(OTHER)
     hover.images(8, REAL)
     assert list(hover.estimator.gates) == [real]
+
+
+@pytest.mark.parametrize("full", [True, False])
+def test_a_false_gate_elsewhere_does_not_make_a_well_known_one_forgotten(full):
+    # Playroom 1 and 1001: with all gates hidden, only false ones were sighted.
+    hover = Hover()
+    hover.images(20, REAL)
+    (real,) = hover.estimator.gates
+    hover.images(10, OTHER, full=full)
+    assert real in hover.estimator.gates
 
 
 def test_a_gate_seen_a_few_times_is_forgotten_after_a_second():

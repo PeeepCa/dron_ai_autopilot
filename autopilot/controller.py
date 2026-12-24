@@ -13,6 +13,7 @@ MIN_SPEED = 1.5  # m/s, while still far off the gate axis
 EXIT = 1.0  # m past a gate before turning to the next
 HOLD = 4.0  # m past the last gate where the flight ends
 K_CROSS = 1.5  # 1/s, cross-track error to velocity
+CLOSE = 0.3  # m off the gate axis, no braking within
 K_VEL = 4.0  # 1/s
 K_INT = 3.0  # 1/s^2
 MAX_INT = np.array([1.5, 1.5, 4.0])  # m/s^2
@@ -81,8 +82,8 @@ class Controller:
         elif along < 0:
             # Slow down if the gate comes up before the drone is lined up.
             off = np.linalg.norm(cross)
-            if off > 0.2:
-                speed = np.clip(-along / off, MIN_SPEED, self.speed)
+            if off > CLOSE:
+                speed = np.clip(-along * K_CROSS / np.log(off / CLOSE), MIN_SPEED, self.speed)
         velocity = speed * axis - K_CROSS * cross
         size = np.linalg.norm(velocity)
         if size > self.speed:

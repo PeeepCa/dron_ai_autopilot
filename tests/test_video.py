@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from autopilot import camera, pilot, race, video
-from autopilot.course import OPENING, random_course
+from autopilot.course import OPENING, Course, Gate, random_course
 from autopilot.sim.rotorpy_link import RotorpyLink
 from autopilot.types import ExactState, Observation
 from autopilot.vision.detector import Detection, Detector
@@ -313,7 +313,8 @@ def film_by_vision(tmp_path, monkeypatch, reason, argv=(), speeds=None, roll=0.0
         texts.append((len(frames), text))
         return put_text(image, text, *args, **kwargs)
 
-    def fly_by_vision(seed, detector=None, on_step=None, speed=None):
+    def fly_by_vision(seed, detector=None, on_step=None, speed=None, place=None):
+        assert place is None, "a place without --place"
         if speeds is not None:
             speeds.append(speed)
         start = random_course(seed).start
@@ -451,3 +452,93 @@ def test_speed_without_vision_or_outside_2_to_8_is_a_usage_error(
     error = capsys.readouterr().err
     assert stop.value.code == 2 and not path.exists()
     assert "--speed" in error and "unrecognized" not in error
+
+
+class StandInPlace:
+    """What a video asks of a Place: images with distances, and a course by the seed."""
+
+    color = (200, 80, 40)
+
+    def draw(self, position, attitude):
+        image = np.full((360, 640, 3), self.color, np.uint8)
+        return image, np.full((360, 640), np.inf)
+
+    def course(self, seed):
+        start = np.array([5.0, -3.0, -2.0])
+        ahead = np.array([np.cos(1.0), np.sin(1.0), 0.0])
+        return Course(start, 1.0, tuple(Gate(start + d * ahead, 1.0) for d in (8.0, 16.0)))
+
+
+def test_vision_video_in_a_place_shows_its_images_and_its_course(tmp_path, monkeypatch, capsys):
+    names, texts = [], []
+    put_text = cv2.putText
+
+    def make(name):
+        names.append(name)
+        return StandInPlace()
+
+    def spy(image, text, *args, **kwargs):
+        texts.append(text)
+        return put_text(image, text, *args, **kwargs)
+
+    monkeypatch.setattr(video, "Place", make)
+    monkeypatch.setattr(race, "VISION_TIME_LIMIT", 0.5)
+    monkeypatch.setattr(cv2, "putText", spy)
+    path = tmp_path / "place.mp4"
+
+    with pytest.raises(SystemExit) as stop:
+        video.main(["--vision", "--place", "train", "--seed", "0", "--out", str(path)])
+
+    assert stop.value.code == 1
+    assert names == ["train"]
+    frames = read(path)[-1]
+    assert len(frames) == 16
+    # The place is blue: its brightness and noise vary, but blue stays well above red.
+    for frame in frames:
+        blue, _, red = np.median(frame[200:], axis=(0, 1))
+        assert blue > red + 40
+    assert "gate 1/2" in texts and not any(text.endswith("/10") for text in texts)
+    assert "time limit" in capsys.readouterr().out
+
+
+def test_vision_video_passes_the_place_and_the_speed_on(tmp_path, monkeypatch):
+    place, flights = StandInPlace(), []
+
+    def fake(seed, detector=None, on_step=None, speed=None, place=None):
+        flights.append((seed, speed, place))
+        return race.VisionResult(seed, "finished", 2, 5.0, 0.9, 0.5, 5.0)
+
+    monkeypatch.setattr(video, "Place", lambda name: place)
+    monkeypatch.setattr(race, "fly_by_vision", fake)
+    with pytest.raises(SystemExit) as stop:
+        video.main(["--vision", "--place", "train", "--speed", "6", "--seed", "3",
+                    "--out", str(tmp_path / "v.mp4")], detector=StandIn())
+    assert not stop.value.code
+    assert flights == [(3, 6.0, place)]
+
+
+def place_usage_error(tmp_path, monkeypatch, capsys, argv, message):
+    for name in ("fly", "fly_by_vision"):
+        monkeypatch.setattr(race, name, lambda *a, **k: pytest.fail("flew"))
+    path = tmp_path / "no.mp4"
+    with pytest.raises(SystemExit) as stop:
+        video.main(["--seed", "0", "--out", str(path), *argv], detector=StandIn())
+    error = capsys.readouterr().err
+    assert stop.value.code == 2 and not path.exists()
+    assert message in error and "unrecognized" not in error
+
+
+@pytest.mark.parametrize("argv", [["--place", "train"], ["--detect", "--place", "train"]])
+def test_video_place_needs_vision(tmp_path, monkeypatch, capsys, argv):
+    place_usage_error(tmp_path, monkeypatch, capsys, argv, "--place")
+
+
+def test_video_of_an_unknown_place_is_a_usage_error(tmp_path, monkeypatch, capsys):
+    place_usage_error(tmp_path, monkeypatch, capsys,
+                      ["--vision", "--place", "nowhere"], "train, truck")
+
+
+def test_video_with_a_missing_scan_is_a_usage_error(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("PLACES_DIR", raising=False)
+    place_usage_error(tmp_path, monkeypatch, capsys,
+                      ["--vision", "--place", "train"], "PLACES_DIR")

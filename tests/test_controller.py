@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from autopilot.controller import Controller
+from autopilot.controller import K_CROSS, MIN_SPEED, Controller
 from autopilot.course import Course, Gate, Tracker, random_course
 from autopilot.sim.rotorpy_link import DT, RotorpyLink
 from autopilot.types import Command, ExactState, Observation
@@ -89,14 +89,15 @@ def command_at(position, velocity, **options):
     return Controller(course, **options).step(obs)
 
 
-# position, velocity and the command they gave before `speed` existed
+# position, velocity and the command they gave before `speed` existed; the third, 3.2 m off and
+# 5 m short of the gate, as the logarithmic braking rule gives it
 PINNED = (
     ((0.0, 1.0, -2.0), (2.0, 0.0, 0.0),
      0.25, (-3.1008585, -5.2881358, -0.855883)),
     ((10.0, -0.5, -1.5), (3.5, 0.5, -0.2),
      0.3035114, (0.6371014, -1.2869403, 0.5447404)),
     ((25.0, 3.0, -3.0), (1.0, -1.0, 0.5),
-     0.1786442, (-4.9769271, -4.134344, -2.0)),
+     0.1939135, (-3.493181, -5.2793713, -2.0)),
     ((0.0, 0.0, -2.0), (0.0, 0.0, 0.0),
      0.25, (0.0, -6.0, 0.0)),
 )
@@ -126,3 +127,40 @@ def test_commands_at_the_default_speed_are_unchanged(position, velocity, thrust,
     command = command_at(position, velocity)
     assert command.thrust == pytest.approx(thrust, abs=1e-6)
     assert command.body_rates == pytest.approx(rates, abs=1e-6)
+
+
+def wanted_speed(off, before, speed=8.0):
+    """Speed along the axis the drone asks for, `off` m beside it and `before` m short of the gate."""
+    gate = Gate(np.array([30.0, 0.0, -2.0]), 0.0)
+    controller = Controller(Course(np.zeros(3), 0.0, (gate,)), speed=speed)
+    velocity = controller._velocity(gate.center + (-before, off, 0.0))
+    # The whole velocity may be scaled down to the top speed; its direction keeps the speed.
+    return K_CROSS * off * velocity[0] / -velocity[1]
+
+
+@pytest.mark.parametrize("off", [0.21, 0.25, 0.29])
+def test_does_not_brake_within_0_3_m_of_the_centre_line(off):
+    assert wanted_speed(off, 0.3) == pytest.approx(8.0)
+
+
+@pytest.mark.parametrize("off, before, speed", [
+    (0.6, 2.0, 8.0), (1.0, 4.0, 8.0), (1.5, 3.0, 8.0), (1.0, 2.0, 4.0),
+])
+def test_further_off_it_brakes_by_the_logarithm_of_the_distance_off(off, before, speed):
+    assert wanted_speed(off, before, speed) == pytest.approx(before * K_CROSS / np.log(off / 0.3))
+
+
+def test_the_speed_has_no_step_at_0_3_m_off():
+    speeds = np.array([wanted_speed(off, 0.3) for off in np.arange(0.25, 0.4, 0.0001)])
+    assert speeds[0] == pytest.approx(8.0)
+    assert np.abs(np.diff(speeds)).max() < 0.1
+
+
+@pytest.mark.parametrize("speed", [2.0, 4.0, 8.0])
+def test_the_speed_stays_between_the_slowest_and_the_top_speed(speed):
+    for off in (0.01, 0.25, 0.3001, 0.31, 0.5, 1.0, 3.0, 20.0):
+        for before in (0.001, 0.3, 2.0, 10.0, 25.0):
+            wanted = wanted_speed(off, before, speed)
+            assert MIN_SPEED - 1e-9 <= wanted <= speed + 1e-9, (off, before)
+            if off < 0.3:
+                assert wanted == pytest.approx(speed), (off, before)
