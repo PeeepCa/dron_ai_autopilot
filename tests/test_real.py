@@ -201,7 +201,7 @@ def check_maps(maps, gates, mirrored):
                 assert np.linalg.norm(made + maps[12 + 2 * k:14 + 2 * k, y, x] * 64 - centre) < 2
 
 
-def test_a_quarter_of_every_batch_is_real_training_data(data):
+def test_a_third_of_every_batch_is_real_training_data(data):
     torch = pytest.importorskip("torch")
     from autopilot.vision import train
 
@@ -227,7 +227,7 @@ def test_a_quarter_of_every_batch_is_real_training_data(data):
             original, corners, visible, centres = samples[index]
             changes.append(image.mean(axis=(0, 1)) - original.mean(axis=(0, 1)))
             check_maps(target, list(zip(corners, visible, centres)), bool(mirrored))
-        assert real == 2
+        assert real == 2  # of 8
 
     assert mirrored_seen == {0, 1}
     changes = np.array(changes)
