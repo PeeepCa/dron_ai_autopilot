@@ -5,8 +5,9 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from autopilot.camera import HEIGHT, WIDTH, draw, project
+from autopilot.camera import HEIGHT, WIDTH, bar_outlines, draw, project
 from autopilot.course import OPENING, OUTER, Gate
+from autopilot.vision import scenes
 from autopilot.vision.scenes import TEST_STYLES, TRAIN_STYLES, scene
 
 ORIGIN = np.zeros(3)
@@ -57,7 +58,7 @@ def test_shapes_and_types(train):
 
 def test_training_and_test_scenes_differ(train, unseen):
     assert TRAIN_STYLES and TEST_STYLES and not set(TRAIN_STYLES) & set(TEST_STYLES)
-    assert {s.style for s in train} == set(TRAIN_STYLES)
+    assert {s.style for s in train} == set(TRAIN_STYLES) | {"red"}
     assert {s.style for s in unseen} == set(TEST_STYLES)
     assert not any(np.allclose(a.attitude, b.attitude) for a, b in zip(train, unseen))
 
@@ -154,3 +155,153 @@ def test_draw_is_unchanged():
     image = draw(gates, ORIGIN, attitude / np.linalg.norm(attitude))
     assert hashlib.sha256(image.tobytes()).hexdigest() == (
         "1b33c8179f61539aab0005df9ce0033124ba0dc863318c1de27c4790720beede")
+
+
+@pytest.fixture(scope="module")
+def red():
+    return [scene(seed, test=True, look="red") for seed in range(60)]
+
+
+def test_a_third_of_the_training_scenes_has_the_red_look(train):
+    assert 0.22 < np.mean([s.style == "red" for s in train]) < 0.45
+
+
+def test_test_scenes_of_the_red_look(red):
+    assert all(s.style == "red" for s in red)
+    for seed in (0, 7):
+        again = scene(seed, test=True, look="red")
+        assert np.array_equal(again.image, red[seed].image)
+        assert np.array_equal(again.attitude, red[seed].attitude)
+    assert not np.array_equal(red[0].image, red[1].image)
+    greys = [np.median(cv2.cvtColor(s.image, cv2.COLOR_BGR2GRAY)) for s in red]
+    assert np.median(greys) < 80
+
+
+def test_no_look_is_the_default():
+    a, b = scene(3, test=True), scene(3, test=True, look=None)
+    assert a.style == b.style and np.array_equal(a.image, b.image)
+
+
+@pytest.mark.parametrize("test", (False, True))
+def test_an_unknown_look_is_refused(test):
+    with pytest.raises(ValueError):
+        scene(0, test=test, look="blue")
+
+
+def test_red_scenes_keep_the_meaning_of_the_labels(red):
+    middle = (OPENING + OUTER) / 4
+    t = np.linspace(-middle, middle, 25)
+    reds = []
+    for s in red:
+        for g in s.labels:
+            gate = Gate(g.offset, g.yaw)
+            np.testing.assert_allclose(
+                g.corners, project(gate.corners(OPENING), ORIGIN, s.attitude)[0], atol=1e-3)
+            np.testing.assert_allclose(
+                g.center, project(g.offset[None], ORIGIN, s.attitude)[0][0], atol=1e-3)
+            if not g.visible.all() or cv2.contourArea(g.corners.astype(np.float32)) < 60**2:
+                continue
+            u, v = np.round(plane(g, s.attitude, middle, t)).astype(int).T
+            keep = (u >= 0) & (u < WIDTH) & (v >= 0) & (v < HEIGHT)
+            b, green, r = s.image[v[keep], u[keep]].astype(int).T
+            reds.extend(r - np.maximum(b, green) > 20)
+    assert len(reds) > 500
+    assert np.mean(reds) > 0.5
+
+
+PLAIN = 90
+LEVEL = np.array([1.0, 0.0, 0.0, 0.0])
+
+
+def ahead(distance, side=0.0, yaw=0.0):
+    """A gate in the middle height of a level drone's image."""
+    return Gate(np.array([distance, side, -distance * np.tan(np.radians(20))]), yaw)
+
+
+def red_gate(gate, attitude=LEVEL, seed=0):
+    image = np.full((HEIGHT, WIDTH, 3), PLAIN, np.uint8)
+    drawn = scenes.red_gate(image, gate, ORIGIN, attitude, np.random.default_rng(seed))
+    return image if drawn is None else drawn
+
+
+def bar_mask(gate, attitude=LEVEL):
+    mask = np.zeros((HEIGHT, WIDTH), np.uint8)
+    for polygon in bar_outlines(gate, ORIGIN, attitude):
+        cv2.fillConvexPoly(mask, np.round(polygon).astype(np.int32), 255)
+    return mask
+
+
+VIEWS = ((ahead(4), LEVEL), (ahead(5, 0.5, 0.5), np.array([0.99, 0.14, 0.0, 0.0])),
+         (ahead(2.8), LEVEL), (ahead(9, -1.0, -0.4), LEVEL))
+
+
+@pytest.mark.parametrize("gate, attitude", VIEWS)
+def test_a_red_gate_has_red_bars_with_light_marks_and_an_empty_opening(gate, attitude):
+    attitude = attitude / np.linalg.norm(attitude)
+    bars = bar_mask(gate, attitude)
+    on = cv2.erode(bars, np.ones((5, 5))) > 0
+    away = cv2.dilate(bars, np.ones((7, 7))) == 0
+    opening = np.zeros((HEIGHT, WIDTH), np.uint8)
+    pixels = project(gate.corners(OPENING), ORIGIN, attitude)[0]
+    cv2.fillConvexPoly(opening, np.round(pixels).astype(np.int32), 255)
+    inside = cv2.erode(opening, np.ones((11, 11))) > 0
+    assert on.sum() > 300 and inside.sum() > 300 and away[inside].all()
+    for seed in range(8):
+        image = red_gate(gate, attitude, seed)
+        assert image.shape == (HEIGHT, WIDTH, 3) and image.dtype == np.uint8
+        assert (image[inside] == PLAIN).all()
+        assert (image[away] == PLAIN).all()
+        b, g, r = image[on].astype(int).T
+        assert np.mean(r - np.maximum(b, g) > 30) > 0.5
+        assert 0.02 < np.mean(image[on].min(axis=1) > 150) < 0.5
+
+
+def test_red_gate_marks_follow_the_random_numbers():
+    gate = ahead(4)
+    assert np.array_equal(red_gate(gate, seed=1), red_gate(gate, seed=1))
+    assert not np.array_equal(red_gate(gate, seed=1), red_gate(gate, seed=2))
+
+
+@pytest.mark.parametrize("gate", (
+    ahead(3, 3.0),                                          # cut by the right edge
+    ahead(1.0, -0.9),                                       # cut by several edges
+    Gate(np.array([0.2, 1.0, 0.0]), np.pi / 2),             # partly behind the camera
+    Gate(np.array([0.3, -1.05, 0.0]), 0.0),
+    ahead(40),                                              # a few pixels
+))
+def test_a_red_gate_that_is_cut_off_is_drawn(gate):
+    bars = bar_mask(gate)
+    assert bars.any()
+    image = red_gate(gate)
+    assert (image[bars > 0] != PLAIN).any()
+    assert (image[cv2.dilate(bars, np.ones((7, 7))) == 0] == PLAIN).all()
+
+
+def test_a_red_gate_behind_the_camera_leaves_the_image():
+    assert (red_gate(Gate(np.array([-5.0, 0.0, 0.0]), 0.0)) == PLAIN).all()
+
+
+def test_the_dark_world_is_dark_with_brighter_outlines():
+    def world(seed):
+        return scenes.dark_world(np.random.default_rng(seed))
+
+    for seed in range(12):
+        image = world(seed)
+        assert image.shape == (HEIGHT, WIDTH, 3) and image.dtype == np.uint8
+        assert image.mean() < 60
+        grey = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(int)
+        assert 0.002 < np.mean(grey > np.median(grey) + 40) < 0.4
+    assert np.array_equal(world(1), world(1))
+    assert not np.array_equal(world(1), world(2))
+
+
+def test_marks_never_leave_the_bars():
+    for seed in range(3000):
+        assert np.abs(scenes._marks(np.random.default_rng(seed))).max() <= OUTER / 2, seed
+
+
+def test_a_ribbon_leaves_the_rest_of_the_image_as_it_was():
+    image = np.full((HEIGHT, WIDTH, 3), 100, np.uint8)
+    scenes._ribbon(np.random.default_rng(0), image, np.array([300.0, 100.0]))
+    changed = (image != 100).any(axis=2).mean()
+    assert 0 < changed < 0.5

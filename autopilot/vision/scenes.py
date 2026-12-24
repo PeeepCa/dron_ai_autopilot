@@ -6,8 +6,9 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from autopilot.camera import HEIGHT, NEAR, WIDTH, bar_outlines, project
-from autopilot.course import OPENING, Gate
+from autopilot.camera import (HEIGHT, NEAR, WIDTH, _camera_frame, _clip, _pixels, bar_outlines,
+                              project)
+from autopilot.course import OPENING, OUTER, Gate
 
 TRAIN_STYLES = ("noise", "gradient", "flat")
 TEST_STYLES = ("checker", "mosaic")
@@ -116,24 +117,179 @@ def camera_effects(rng, image):
     return cv2.imdecode(cv2.imencode(".jpg", image, quality)[1], cv2.IMREAD_COLOR)
 
 
-def scene(seed, test=False):
+def _blocks(rng, u, v, cell, columns, rows, fill):
+    """Cells (u0, v0, u1, v1) of a random block pattern with its top left at (u, v)."""
+    row, column = np.nonzero(rng.random((rows, columns)) < fill)
+    low = np.stack((u + column * cell[0], v + row * cell[1]), axis=1)
+    return list(np.hstack((low, low + cell)))
+
+
+def _line(rng, u, v, width, height):
+    """A made-up word: letters of 3 by 5 blocks filling `width` from (u, v)."""
+    count = max(int(width / (0.8 * height) + rng.uniform(-0.5, 0.5)), 2)
+    step = width / count
+    cell = np.array((0.78 * step / 3, height / 5))
+    return [r for i in range(count)
+            for r in _blocks(rng, u + i * step, v, cell, 3, 5, rng.uniform(0.55, 0.75))]
+
+
+def _marks(rng):
+    """White rectangles (u0, v0, u1, v1) on the bars, in metres right and down of the centre."""
+    inner, outer = OPENING / 2, OUTER / 2
+    height, width = rng.uniform(0.34, 0.45), rng.uniform(2.1, 2.55)
+    marks = _line(rng, -width / 2, -(inner + outer + height) / 2, width, height)
+    for side in (-1, 1):
+        if rng.random() < 0.8:  # a column of small squares
+            cell, columns = rng.uniform(0.06, 0.11), int(rng.integers(2, 5))
+            rows = int(rng.uniform(0.9, 1.35) / cell)
+            u = side * (inner + outer) / 2 - columns * cell / 2
+            row, column = np.indices((rows, columns)).reshape(2, -1)
+            keep = ((row + column) % 2 == 0) & (rng.random(rows * columns) < 0.9)
+            low = np.stack((u + column[keep] * cell, (row[keep] - rows / 2) * cell), axis=1)
+            marks += list(np.hstack((low, low + cell)))
+        else:  # short lines of small print
+            for v in np.arange(-0.6, 0.6, rng.uniform(0.16, 0.3)):
+                wide = rng.uniform(0.2, 0.42)
+                marks += _line(rng, side * (inner + outer) / 2 - wide / 2, v, wide, 0.09)
+    u = -rng.uniform(0.95, 1.2)
+    while u < 0.65:  # a row of smaller words
+        wide, tall = rng.uniform(0.35, 0.7), rng.uniform(0.11, 0.2)
+        marks += _line(rng, u, (inner + outer - tall) / 2, wide, tall)
+        u += wide + rng.uniform(0.1, 0.3)
+    return np.array(marks)
+
+
+def _rectangles(rects):
+    """Corners (N, 4, 2) of rectangles (u0, v0, u1, v1)."""
+    return np.asarray(rects)[:, [0, 1, 2, 1, 2, 3, 0, 3]].reshape(-1, 4, 2)
+
+
+def red_gate(image, gate, position, attitude, rng):
+    """Draws a red gate with white marks on its bars into the image."""
+    red = np.array([rng.uniform(0, 40), rng.uniform(20, 75), rng.uniform(210, 255)])
+    outlines = bar_outlines(gate, position, attitude)
+    # A race has many gates that are out of view; their marks would only cost time.
+    if not any((p.max(axis=0) >= 0).all() and (p.min(axis=0) < (WIDTH, HEIGHT)).all()
+               for p in outlines):
+        return
+    for polygon in outlines:
+        points = np.round(polygon * 16).astype(np.int32)
+        cv2.fillConvexPoly(image, points, (red * rng.uniform(0.8, 1.0)).tolist(), cv2.LINE_AA, 4)
+    top_left, top_right, _, bottom_left = gate.corners(2)
+    axes = np.array((top_right - top_left, bottom_left - top_left)) / 2
+
+    def paint(rects, color):
+        points = gate.center + _rectangles(rects).reshape(-1, 2) @ axes
+        quads = _camera_frame(points, position, attitude).reshape(-1, 4, 3)
+        front = (quads[..., 2] >= NEAR).all(axis=1)
+        whole = _pixels(quads[front].reshape(-1, 3)).reshape(-1, 4, 2)
+        polygons = list(np.round(whole * 16).astype(np.int32))
+        polygons += [np.round(_pixels(p) * 16).astype(np.int32)
+                     for p in map(_clip, quads[~front]) if len(p)]
+        # All at once: one call per mark would be too slow. No two marks overlap.
+        if polygons:
+            cv2.fillPoly(image, polygons, color, cv2.LINE_AA, 4)
+
+    if rng.random() < 0.6:
+        a, b = OPENING / 2, OPENING / 2 + rng.uniform(0.025, 0.05)
+        paint([(-b, -b, b, -a), (-b, a, b, b), (-b, -a, -a, a), (a, -a, b, a)],
+              (0.0, rng.uniform(110, 170), 255.0))
+    paint(_marks(rng), [rng.uniform(215, 255)] * 3)
+
+
+def _ribbon(rng, image, end, clear=()):
+    """A cyan band from the bottom of the image to `end`, unless it would cover a `clear` point."""
+    start = np.array([rng.uniform(0.1, 0.9) * WIDTH, HEIGHT + 10])
+    bend = (start + end) / 2 + rng.uniform(-150, 150, 2)
+    t = np.linspace(0, 1, 30)[:, None]
+    path = (1 - t)**2 * start + 2 * t * (1 - t) * bend + t**2 * end
+    half = (1 - t) * rng.uniform(15, 60) + 1
+    side = np.array([1.0, 0.0])
+    left, right = path - half * side, path + half * side
+    band = np.round(np.vstack((left, right[::-1]))).astype(np.int32)
+    mask = np.zeros((HEIGHT, WIDTH), np.uint8)
+    cv2.fillPoly(mask, [band], 255)
+    mask = cv2.dilate(mask, np.ones((25, 25)))
+    if any(mask[int(v), int(u)] for u, v in clear):
+        return
+    color = np.array([rng.uniform(200, 255), rng.uniform(180, 240), rng.uniform(0, 60)])
+    over = image.copy()
+    cv2.fillPoly(over, [band], (color * 0.7).tolist(), cv2.LINE_AA)
+    share = rng.uniform(0.5, 0.9)
+    cv2.addWeighted(over, share, image, 1 - share, 0, dst=image)
+    for edge in (left, right):
+        cv2.polylines(image, [np.round(edge).astype(np.int32)], False, color.tolist(),
+                      int(rng.integers(1, 4)), cv2.LINE_AA)
+
+
+def dark_world(rng):
+    """A nearly black image with outlined dark blocks, sometimes a tiled floor and a ribbon."""
+    image = np.full((HEIGHT, WIDTH, 3), rng.integers(0, 12), np.uint8)
+    middle = rng.uniform((0.2 * WIDTH, 0.2 * HEIGHT), (0.8 * WIDTH, 0.8 * HEIGHT))
+
+    def fill(points, shade, line):
+        points = np.round(points).astype(np.int32)
+        cv2.fillConvexPoly(image, points, [shade] * 3, cv2.LINE_AA)
+        cv2.polylines(image, [points], True, [line] * 3, 1, cv2.LINE_AA)
+
+    if rng.random() < 0.5:  # a floor of tiles running to the horizon
+        line, shade = int(rng.integers(30, 80)), int(rng.integers(12, 35))
+        tile = rng.uniform(0.5, 1.5)
+        for row in range(14, 0, -1):
+            for column in range(-12, 12):
+                corners = np.array([(column, row), (column + 1, row), (column + 1, row + 1),
+                                    (column, row + 1)]) * tile
+                points = middle + 320 * np.stack((corners[:, 0], 1.5 + 0 * corners[:, 1]),
+                                                 axis=1) / corners[:, 1:]
+                fill(points, shade if (row + column) % 2 else shade // 3, line)
+    sizes = np.sort(rng.uniform(8, 110, rng.integers(30, 80)))
+    for size in sizes:
+        center = rng.uniform((0, 0), (WIDTH, HEIGHT))
+        half = size * rng.uniform(0.3, 1.0, 2)
+        front = center + half * ((-1, -1), (1, -1), (1, 1), (-1, 1))
+        back = middle + (front - middle) * rng.uniform(0.6, 0.9)
+        shade, line = int(rng.integers(5, 35)), int(rng.integers(55, 130))
+        for i in range(4):
+            face = np.array((front[i], front[(i + 1) % 4], back[(i + 1) % 4], back[i]))
+            # Only the sides that face the middle of the view are seen.
+            if (middle - center) @ ((front[i] + front[(i + 1) % 4]) / 2 - center) > 0:
+                fill(face, shade // 2, line)
+        fill(front, shade, line)
+        for _ in range(rng.integers(0, 3)):
+            panel = center + (front - center) * rng.uniform(0.2, 0.8, 2)
+            fill(panel, shade, line * 2 // 3)
+    if rng.random() < 0.4:
+        _ribbon(rng, image, middle)
+    return image
+
+
+def scene(seed, test=False, look=None):
     """The same Scene every time; test scenes have other seeds and background styles."""
+    if look not in (None, "red"):
+        raise ValueError(f"unknown look: {look}")
     rng = np.random.default_rng([seed, int(test)])
+    red = look == "red" or (not test and rng.random() < 1 / 3)
     styles = TEST_STYLES if test else TRAIN_STYLES
-    style = styles[rng.integers(len(styles))]
+    style = "red" if red else styles[rng.integers(len(styles))]
     yaw, pitch, roll = rng.uniform((-np.pi, -0.6, -0.6), (np.pi, 0.4, 0.6))
     attitude = np.roll(Rotation.from_euler("ZYX", (yaw, pitch, roll)).as_quat(), 1)
-    image = background(rng, style)
-    _clutter(rng, image)
+    if red:
+        image = dark_world(rng)
+    else:
+        image = background(rng, style)
+        _clutter(rng, image)
 
     drawn = []
     for gate in _gates(rng, yaw):
         outlines = bar_outlines(gate, _ORIGIN, attitude)
-        color = COLORS[rng.integers(len(COLORS))] + rng.integers(-40, 41, 3)
-        for polygon in outlines:
-            shade = np.clip(color * rng.uniform(0.6, 1.1), 0, 255).tolist()
-            points = np.round(polygon * 16).astype(np.int32)
-            cv2.fillConvexPoly(image, points, shade, cv2.LINE_AA, 4)
+        if red:
+            red_gate(image, gate, _ORIGIN, attitude, rng)
+        else:
+            color = COLORS[rng.integers(len(COLORS))] + rng.integers(-40, 41, 3)
+            for polygon in outlines:
+                shade = np.clip(color * rng.uniform(0.6, 1.1), 0, 255).tolist()
+                points = np.round(polygon * 16).astype(np.int32)
+                cv2.fillConvexPoly(image, points, shade, cv2.LINE_AA, 4)
         drawn.append((gate, [polygon.astype(np.float32) for polygon in outlines]))
 
     labels = []
@@ -149,4 +305,8 @@ def scene(seed, test=False):
         ])
         center = project(gate.center[None], _ORIGIN, attitude)[0][0]
         labels.append(Label(corners, visible, center, gate.center, gate.yaw))
+    if red and labels and rng.random() < 0.4:
+        # In front of the gates, towards the nearest one, but never over a labelled corner.
+        _ribbon(rng, image, labels[-1].center,
+                [c for g in labels for c, seen in zip(g.corners, g.visible) if seen])
     return Scene(camera_effects(rng, image), attitude, tuple(labels), style)
