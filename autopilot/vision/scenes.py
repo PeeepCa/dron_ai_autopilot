@@ -145,15 +145,14 @@ def _marks(rng):
             u = side * (inner + outer) / 2 - columns * cell / 2
             row, column = np.indices((rows, columns)).reshape(2, -1)
             keep = ((row + column) % 2 == 0) & (rng.random(rows * columns) < 0.9)
-            low = np.stack((u + column[keep] * cell, column[keep] * 0 - rows * cell / 2
-                            + row[keep] * cell), axis=1)
+            low = np.stack((u + column[keep] * cell, (row[keep] - rows / 2) * cell), axis=1)
             marks += list(np.hstack((low, low + cell)))
         else:  # short lines of small print
             for v in np.arange(-0.6, 0.6, rng.uniform(0.16, 0.3)):
                 wide = rng.uniform(0.2, 0.42)
                 marks += _line(rng, side * (inner + outer) / 2 - wide / 2, v, wide, 0.09)
     u = -rng.uniform(0.95, 1.2)
-    while u < 0.7:  # a row of smaller words
+    while u < 0.65:  # a row of smaller words
         wide, tall = rng.uniform(0.35, 0.7), rng.uniform(0.11, 0.2)
         marks += _line(rng, u, (inner + outer - tall) / 2, wide, tall)
         u += wide + rng.uniform(0.1, 0.3)
@@ -216,7 +215,8 @@ def _ribbon(rng, image, end, clear=()):
     color = np.array([rng.uniform(200, 255), rng.uniform(180, 240), rng.uniform(0, 60)])
     over = image.copy()
     cv2.fillPoly(over, [band], (color * 0.7).tolist(), cv2.LINE_AA)
-    cv2.addWeighted(over, rng.uniform(0.5, 0.9), image, 0.3, 0, dst=image)
+    share = rng.uniform(0.5, 0.9)
+    cv2.addWeighted(over, share, image, 1 - share, 0, dst=image)
     for edge in (left, right):
         cv2.polylines(image, [np.round(edge).astype(np.int32)], False, color.tolist(),
                       int(rng.integers(1, 4)), cv2.LINE_AA)
