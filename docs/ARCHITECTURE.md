@@ -4,7 +4,7 @@
 ```
 autopilot/types.py       Observation, Command, Autopilot
 autopilot/course.py      courses, pass/hit checks
-autopilot/sim/           RotorPy, motor link, errors, scenery
+autopilot/sim/           RotorPy, motor link, errors, scenery, scans
 autopilot/controller.py  steers from position
 autopilot/estimator.py   position, gates from sightings
 autopilot/pilot.py       flies by vision
@@ -14,6 +14,7 @@ autopilot/vision/        training, CPU/GPU detector, pose, evaluation
 autopilot/dcl/           official UDP interface
 autopilot/fc/            ArduPilot, Betaflight, races
 models/                  detector
+places/                  scan data
 scripts/                 factory, benchmark
 ```
 
@@ -26,13 +27,13 @@ race: RotorPy link -> exact Observation -> controller -> Command -> link
 
 check: real-time stand-in and client; no exact state
 
-vision race: scenery, sensor errors -> detector -> pose -> estimator -> controller
+vision race: scenery (scan), sensor errors -> detector -> pose -> estimator -> controller
 
 fc race: motor link <-> board; exact state, or images + gyro
 
 ## Constraints
 - Python 3.10+, managed with `uv`.
-- Runs on Linux (x86_64, Jetson); no Linux-only code in `autopilot/`, so it can move to Windows later.
+- Runs on Linux (x86_64, Jetson); no Linux-only code in `autopilot/` (Windows later).
 - Interfaces use NED world and forward-right-down body axes.
 - Exact position is never used outside our simulator.
 - Git 2.5+ (worktrees).

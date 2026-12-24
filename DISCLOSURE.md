@@ -18,13 +18,19 @@ These are the direct dependencies. Versions are from `uv.lock`. Licences are fro
 | pymavlink | 2.4.50 | MAVLink messages | LGPLv3; its licence file puts generated message code under MIT |
 | opencv-python-headless | 4.11.0.86 | images and video | Apache 2.0; the package files are MIT and include third-party licences |
 | pytest (extra `dev`) | 9.2.0 | tests | MIT |
-| torch (extras `batched` and `train`) | 2.14.1 (Python 3.10), 2.16.0 (3.11 and newer) | batched simulation and training | Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib |
+| torch (extras `batched`, `train` and `places`) | 2.14.1 (Python 3.10), 2.16.0 (3.11 and newer) | batched simulation, training and drawing scans | Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib |
 | torchdiffeq (extra `batched`) | 0.2.5 | batched simulation | MIT |
 | roma (extra `batched`) | 1.8.1 | batched simulation | BSD-3-Clause |
 | onnx (extra `train`) | 1.23.2 (Python 3.10), 1.24.0 (3.11 and newer) | export of the trained model | Apache-2.0 |
 | ONNX Runtime, package `onnxruntime-gpu` (extra `gpu`, Linux, Python 3.11 and newer) | 1.32.0 | detector on the GPU | MIT |
+| gsplat (extra `places`, Linux, Python 3.11 and newer) | 1.5.3 | drawing 3D scans | Apache-2.0 |
+| ninja (extra `places`) | 1.13.2 | compiling gsplat | Apache-2.0 |
+| packaging (extra `places`) | 26.4 | compiling gsplat | Apache-2.0 OR BSD-2-Clause |
+| setuptools (extra `places`) | 84.2.1 | compiling gsplat | MIT |
 
 The extra `gpu` also installs NVIDIA's CUDA and cuDNN packages (`nvidia-*`, versions in `uv.lock`). They are not open source: they have NVIDIA's own licences (`LicenseRef-NVIDIA-Proprietary`). The `onnxruntime-gpu` licence is from its metadata on pypi.org; NVIDIA's are from the files inside the packages for Python 3.12 on the Jetson (aarch64).
+
+The licences of gsplat and ninja are from pypi.org and, for gsplat, the licence file in its package. On Linux, torch also installs NVIDIA packages, which have NVIDIA's own licences.
 
 On the Jetson (JetPack 7.2, Python 3.12), torch is the standard PyPI package (2.16.0+cu132).
 
@@ -46,6 +52,16 @@ The gate detector is trained on images made by our own code and on real racing i
 - "Race Against the Machine: A Fully-annotated, Open-design Dataset of Autonomous and Piloted High-speed Flight" by TII Racing, [github.com/tii-racing/drone-racing-dataset](https://github.com/tii-racing/drone-racing-dataset), licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 - We changed the images for training: lens distortion removed, resized, recoloured and mirrored.
 - No image of the dataset is in this repository.
+
+## Scanned places
+
+Some races are drawn from three 3D scans (Gaussian splatting) on the Hugging Face dataset [Voxel51/gaussian_splatting](https://huggingface.co/datasets/Voxel51/gaussian_splatting). They are used only for tests, not for training, and are **not included** in this repository. `places/*.json` has the address, checksum and licence of each.
+
+| Scan | Licence |
+|---|---|
+| train | Apache-2.0 according to the dataset page; the rights to the original photos are not cleared |
+| truck | Apache-2.0 according to the dataset page; the rights to the original photos are not cleared |
+| playroom | Apache-2.0 according to the dataset page; the rights to the original photos are not cleared |
 
 ## Other sources
 
