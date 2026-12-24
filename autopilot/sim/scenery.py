@@ -36,10 +36,14 @@ def _motion_blur(image, shift):
 
 
 class Scenery:
-    """Background and gate colour fixed by the seed; exposure in s."""
+    """Background and gate colour fixed by the seed; exposure in s.
 
-    def __init__(self, seed, exposure=0.0):
+    A place replaces the background, and what is nearer in it hides the gates.
+    """
+
+    def __init__(self, seed, exposure=0.0, place=None):
         self._exposure = exposure
+        self._place = place
         self._last = None
         # A stream of its own: default_rng(seed) is the one that lays out the course.
         self._rng = np.random.default_rng([seed, 3])
@@ -50,17 +54,31 @@ class Scenery:
 
     def draw(self, gates, position, attitude):
         """BGR image of the gates as the drone's camera sees them."""
-        turn = Rotation.from_quat(np.roll(attitude, -1)).as_matrix()
-        # cv2 rather than `@`: a multithreaded BLAS is too slow here.
-        north, east, down = cv2.split(cv2.transform(self._rays, turn))
-        columns = (np.arctan2(east, north) / np.pi + 1) * (_AROUND * WIDTH / 2)
-        rows = (np.arcsin(np.clip(down, -1, 1)) / np.pi + 0.5) * (_DOWN * HEIGHT)
-        image = cv2.remap(self._pattern, columns, rows, cv2.INTER_LINEAR,
-                          borderMode=cv2.BORDER_WRAP)
+        if self._place:
+            image, distance = self._place.draw(position, attitude)
+        else:
+            turn = Rotation.from_quat(np.roll(attitude, -1)).as_matrix()
+            # cv2 rather than `@`: a multithreaded BLAS is too slow here.
+            north, east, down = cv2.split(cv2.transform(self._rays, turn))
+            columns = (np.arctan2(east, north) / np.pi + 1) * (_AROUND * WIDTH / 2)
+            rows = (np.arcsin(np.clip(down, -1, 1)) / np.pi + 0.5) * (_DOWN * HEIGHT)
+            image = cv2.remap(self._pattern, columns, rows, cv2.INTER_LINEAR,
+                              borderMode=cv2.BORDER_WRAP)
         for gate in sorted(gates, key=lambda g: -np.linalg.norm(g.center - position)):
+            if self._place:
+                depth = project(gate.center[None], position, attitude)[1][0]
             for polygon, shade in zip(bar_outlines(gate, position, attitude), _SHADES):
                 points = np.round(polygon * 16).astype(np.int32)
-                cv2.fillConvexPoly(image, points, (self._color * shade).tolist(), cv2.LINE_AA, 4)
+                if not self._place:
+                    cv2.fillConvexPoly(image, points, (self._color * shade).tolist(),
+                                       cv2.LINE_AA, 4)
+                    continue
+                mask = np.zeros((HEIGHT, WIDTH), np.uint8)
+                cv2.fillConvexPoly(mask, points, 255, cv2.LINE_AA, 4)
+                x, y, wide, tall = cv2.boundingRect(mask)
+                box = np.s_[y:y + tall, x:x + wide]
+                cover = (mask[box] / 255 * (distance[box] > depth))[..., None]
+                image[box] = image[box] * (1 - cover) + self._color * shade * cover
         if self._exposure and self._last is not None:
             ahead = ned_offsets(np.array([[0.0, 0.0, 1.0]]), attitude)
             was = project(ahead, np.zeros(3), self._last)[0][0]
