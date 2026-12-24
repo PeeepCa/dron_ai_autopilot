@@ -131,7 +131,7 @@ class VisionPilot:
             weak = gate.seen < 12 or (stale and gate.seen < 15)
             if (
                 gate in passed
-                or gate.seen < 6
+                or gate.seen < 8
                 or (weak and not passed)
                 or any(np.linalg.norm(gate.center - p.center) < 4 for p in passed)
             ):
