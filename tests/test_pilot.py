@@ -309,11 +309,11 @@ def test_a_briefly_seen_gate_counts_as_farther_than_it_is():
     assert rails.flies_to(well_known)
 
 
-def test_a_gate_seen_five_times_is_not_chosen():
-    rails = Rails()
+def test_a_gate_seen_seven_times_is_not_chosen():
+    rails = Rails()  # false gates are seen up to 6 times (seed 1057 at 8 m/s)
     rails.pass_gate()
-    rails.run(5, (NEXT,))
-    assert rails.known(NEXT).seen == 5
+    rails.run(7, (NEXT,))
+    assert rails.known(NEXT).seen == 7
     assert not rails.flies_to(NEXT)
 
 
