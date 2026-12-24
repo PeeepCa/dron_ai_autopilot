@@ -2,7 +2,7 @@
 
 An autopilot for a racing drone. The goal is the AI Grand Prix drone race. The same autopilot code is used in two places:
 
-- **Our simulator:** it uses RotorPy physics and flies random courses with 10 gates.
+- **Our simulator:** it uses RotorPy physics and flies random courses with 10 gates. It can also draw the pictures from 3D scans of real places (see [Real places](#real-places)).
 - **A stand-in:** our own program that imitates the UDP interface (MAVLink and camera packets) of the official simulator. It is not the official simulator.
 
 ## Present limits
@@ -14,6 +14,7 @@ Please read these first.
 - **Flying by vision works in our simulator only.** Its sensor errors are our own assumptions. It is **not proven** with real cameras, real motion blur, a rolling shutter or the official simulator. The normal top speed is 4 m/s; up to 8 m/s is an option (see [Fast flight and GPU](#fast-flight-and-gpu)). There is no learned controller.
 - ArduPilot and Betaflight fly only as programs on the PC, against our physics (see [Flight controllers](#flight-controllers)). No real board has been used.
 - Outside the vision race, the camera pictures of our simulator are plain drawings of gates and IMU data has no noise.
+- In [real places](#real-places) only the pictures are real scans. The flights are still simulated.
 - Some drone and course values are our own guesses (see [docs/DECISIONS.md](docs/DECISIONS.md)).
 - It is not tested with the official simulator and has never flown real hardware. The detector was tested on real racing photos, with limits (see [Gate detector](#gate-detector)).
 - **Windows is not set up and not tested.**
@@ -49,11 +50,11 @@ To run the detector on the GPU, add `--extra gpu` to every command that has `--g
 uv run --python 3.12 --extra gpu python -m autopilot.race --vision --speed 8 --gpu --seeds 1
 ```
 
-The first such run downloads ONNX Runtime and NVIDIA's CUDA packages (licences: [DISCLOSURE.md](DISCLOSURE.md)). On the Jetson (one race, seed 0) it finished in 17.2 s with 24.1 ms per picture; without `--gpu` 31.6 ms.
+The first such run downloads ONNX Runtime and NVIDIA's CUDA packages (licences: [DISCLOSURE.md](DISCLOSURE.md)). On the Jetson (one race, seed 0) it finished in 17.2 s with 24.1 ms per picture; without `--gpu` 31.6 ms (measured before the softer braking).
 
 ## Commands
 
-These commands are for Linux and the Jetson. The video commands have not been run on the Jetson.
+These commands are for Linux and the Jetson. The video commands in this table have not been run on the Jetson.
 
 | Task | Command |
 |---|---|
@@ -88,7 +89,7 @@ The vision race adds these errors. The official documents give no figures, so **
 - Accelerometer: constant error up to 0.2 m/s² per axis, noise 0.3 m/s². 1% of samples are corrupt (not a number, or anywhere within 150 m/s²).
 - Gyro: constant error up to 0.01 rad/s per axis, noise 0.02 rad/s.
 - Attitude: constant tilt and heading error up to 0.5 degrees per axis.
-- Pictures arrive 67 ms late. They have patterned backgrounds, random gate colours, blur, noise, changing brightness and JPEG compression.
+- Pictures arrive 67 ms late. They have patterned backgrounds (in [real places](#real-places), the scan), random gate colours, blur, noise, changing brightness and JPEG compression.
 - For 1 s, starting 3 to 20 s into the race, no gate is visible.
 
 Pictures that are steeply rolled (more than about 34 degrees) are turned upright before the detector sees them.
@@ -103,7 +104,9 @@ uv run python -m autopilot.race --vision --seeds 100
 
 It takes about 30 minutes on 4 CPU cores. When tuning, add `--start 1000` to use other seeds, so that seeds 0 to 99 stay for acceptance.
 
-**Measured on Linux (x86_64) at 4 m/s: 100 of 100 races finished**, in about 28 s each (median). This was before steeply rolled pictures were turned upright; since then, 20 of 20 races finished (seeds 0 to 19). From the run of 100: the largest position error in a race was 0.81 m (median) and 2.35 m at worst. The drone steers by gates it has just seen, so this error matters less than it looks. A race repeats exactly only with the same Python and package versions; tiny rounding differences can change a race.
+The controller brakes before a gate only as much as it needs to come within 0.3 m of the gate's centre line. Within 0.3 m it does not brake.
+
+**Measured on Linux (x86_64) at 4 m/s: 20 of 20 races finished** (seeds 0 to 19). The drone steers by gates it has just seen, so the position error matters less than it looks. A race repeats exactly only with the same Python and package versions; tiny rounding differences can change a race.
 
 With `--seeds 1`, the vision race uses all cores for the detector, so its time per picture shows what the computer can do. Several races share the cores.
 
@@ -115,16 +118,11 @@ Details: [specs/fly-by-vision.md](specs/fly-by-vision.md).
 - `--gpu` runs the detector with CUDA. It needs `--vision`, the extra `gpu` and Python 3.11 or newer, on Linux. If CUDA cannot be used, the program stops with an error. It was tried only on the Jetson.
 - Both options work with `autopilot.race` and `autopilot.fc.race`. The video has `--speed` only.
 
-**Measured on a 4-core Linux PC (2026-12-23):** `uv run python -m autopilot.race --vision --speed 8 --seeds 100` finished **99 of 100** races, in 18.3 s on average (at 4 m/s about 28 s).
+**Measured on a 4-core Linux PC:** `uv run python -m autopilot.race --vision --speed 8 --seeds 100` finished **95 of 100** races, in 17.1 s on average. Before the softer braking (2026-12-23) it was 99 of 100, in 18.3 s.
 
-Through the flight controllers (seeds 0 to 9, `autopilot.fc.race --vision --speed V`):
+Through the flight controllers at 6 m/s (seeds 0 to 9, `autopilot.fc.race --vision --speed 6`): **ArduPilot 10 of 10, Betaflight 10 of 10**. These race times include a wait on the start stand, so they are not comparable with the times above.
 
-| Top speed | ArduPilot | Betaflight |
-|---|---|---|
-| 6 m/s | 10 of 10 | 9 of 10 |
-| 8 m/s | 4 of 10 | 7 of 10 |
-
-So **do not use 8 m/s through a flight controller**; 6 m/s is the speed we require there. These race times include a wait on the start stand, so they are not comparable with the times above.
+**Do not use 8 m/s through a flight controller**; 6 m/s is the speed we require there. With the old braking, 8 m/s finished 4 of 10 (ArduPilot) and 7 of 10 (Betaflight).
 
 **Measured on a Jetson AGX Orin** (highest power mode, MAXN, 30 pictures per second), median time per picture:
 
@@ -138,6 +136,42 @@ CPU and GPU found the same number of gates in 50 pictures.
 **Not proven:** real cameras, real motion blur, a rolling shutter, and running in real time at 8 m/s.
 
 Details: [specs/fly-faster.md](specs/fly-faster.md).
+
+## Real places
+
+`--place NAME` draws the pictures from a 3D scan of a real place (3D Gaussian splatting): `train`, `truck` or `playroom`. Our gates are drawn into them, and nearer things of the scan hide them. It works with `autopilot.race` and `autopilot.video`, only with `--vision`. A race has 7 gates, and the seed lays the course through the free air of the scan.
+
+You need:
+
+- Linux, Python 3.11 or newer and the extra `places`.
+- An NVIDIA chip. The first use of gsplat compiles its CUDA code, which needs the CUDA compiler `nvcc` and takes about 5 minutes.
+- The scans. They are not in this repository. Download each from the `url` in `places/<name>.json` and save it as `$PLACES_DIR/<name>.ply`. The program checks the file against the `sha256` in the same file.
+
+```
+export PLACES_DIR=~/places
+uv run --python 3.12 --extra places python -m autopilot.race --vision --speed 6 --place train --seeds 10
+uv run --python 3.12 --extra places python -m autopilot.video --vision --speed 6 --place train --seed 0 --out place.mp4
+```
+
+**Measured on a Jetson AGX Orin** (50 W mode), 7 gates, 6 m/s, seeds 0 to 9:
+
+| Place | Finished | Drawing, per picture |
+|---|---|---|
+| train | 10 of 10 | 12 ms |
+| truck | 9 of 10 | 17 ms |
+| playroom | 9 of 10 | 20 ms |
+
+In both failed races the drone nearly stopped, saw the next gate only in part or not at all, lost its exact position and then hit the gate.
+
+**Not proven:**
+
+- The scan is only a picture: the drone cannot crash into its objects, and the courses keep away from them.
+- Our gates are drawn in. There are no real gates in the scans.
+- There are only three scans, and they are known public ones. Nothing is known about other places. Their size in metres is our assumption.
+- The flights are simulated.
+- The detector was not trained on such places. It sees false gates in playroom.
+
+Details: [specs/real-places.md](specs/real-places.md).
 
 ## Flight controllers
 
@@ -162,7 +196,7 @@ uv run python -m autopilot.fc.race --fc ardupilot --cut 14 --seeds 1
 - `--cut S` stops all commands after S seconds. It passes if the drone is then on the ground or its motors are off within 15 s.
 - Tests that need the two programs are skipped if these are not built.
 
-**Measured on a 4-core Linux PC (2026-12-23), seeds 0 to 9:**
+**Measured on a 4-core Linux PC (2026-12-23, before the softer braking), seeds 0 to 9:**
 
 | | ArduPilot | Betaflight |
 |---|---|---|
@@ -226,5 +260,6 @@ After `wt-done.sh`, tick the task in `docs/TASKS.md` on `main` and commit.
 - [specs/fly-by-vision.md](specs/fly-by-vision.md): what the flying by vision batch must do
 - [specs/flight-controllers.md](specs/flight-controllers.md): what the flight controller batch must do
 - [specs/fly-faster.md](specs/fly-faster.md): what the faster flight batch must do
+- [specs/real-places.md](specs/real-places.md): what the softer braking and real places batch must do
 - [models/README.md](models/README.md): how the committed model was trained and its figures
 - [DISCLOSURE.md](DISCLOSURE.md): AI tools and open-source software used
