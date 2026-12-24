@@ -150,6 +150,11 @@ class Estimator:
     def _forget(self, frame_time, sightings):
         """Drop gates seen only a few times, and gates missing from where they should show."""
         axes = None
+        known = any(
+            gate.seen >= 12 and np.linalg.norm(s[0] - (self._x[_gate(i)] - self._x[POSITION])) < 2
+            for i, gate in enumerate(self.gates)
+            for s in sightings
+        )
         for index in reversed(range(len(self.gates))):
             gate = self.gates[index]
             if gate.passed:
@@ -161,8 +166,8 @@ class Estimator:
                 and np.linalg.norm(self._x[_gate(i)] - self._x[_gate(index)]) < 3
                 for i, other in enumerate(self.gates)
             )
-            # Only an image that shows some gate can tell that another one is not there.
-            if not forget and sightings:
+            # Only an image that shows a well-known gate can tell that another one is not there.
+            if not forget and known:
                 if axes is None:
                     axes = ned_offsets(np.eye(3), self.attitude_at(frame_time))
                 offset = self._x[_gate(index)] - self._x[POSITION]
