@@ -87,10 +87,12 @@ class Controller:
                 and -along < MIN_SPEED * np.log(off / CLOSE) / K_CROSS)
         ):
             # Beside or behind the gate, or too close to line up: go round to its front.
-            side = cross / off if off > 0.1 else np.array([-axis[1], axis[0], 0.0])
+            # Always sideways, because the ground may be close below the gate.
+            right = np.array([-axis[1], axis[0], 0.0])
+            side = right if cross @ right >= 0 else -right
             way = side * 3.0 - 4.5 * axis - cross - along * axis
-            if along > -1.0 and off < 2.3:
-                way = side * max(off, 1.0)  # clear of the frame first
+            if along > -1.0 and abs(cross @ right) < 2.3:
+                way = side * 2.3  # clear of the frame first
             distance = np.linalg.norm(way)
             return way / distance * min(self.speed, 4.0, max(1.5, 1.5 * distance))
 
