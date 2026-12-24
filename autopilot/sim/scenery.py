@@ -5,7 +5,8 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from autopilot.camera import F, HEIGHT, WIDTH, bar_outlines, ned_offsets, project
-from autopilot.vision.scenes import COLORS, TEST_STYLES, background, camera_effects
+from autopilot.vision.scenes import (COLORS, TEST_STYLES, background, camera_effects, dark_world,
+                                     red_gate)
 
 _SHADES = (1.0, 0.8, 0.9, 0.7)
 # How often the background pattern repeats around the drone and from zenith to nadir.
@@ -39,9 +40,14 @@ class Scenery:
     """Background and gate colour fixed by the seed; exposure in s.
 
     A place replaces the background, and what is nearer in it hides the gates.
+    The look "red", not for places, has red gates with marks before a dark world.
     """
 
-    def __init__(self, seed, exposure=0.0, place=None):
+    def __init__(self, seed, exposure=0.0, place=None, look=None):
+        if look not in (None, "red"):
+            raise ValueError(f"unknown look: {look}")
+        self._seed = seed
+        self._red = look == "red"
         self._exposure = exposure
         self._place = place
         self._last = None
@@ -50,6 +56,8 @@ class Scenery:
         self._pattern = background(self._rng, TEST_STYLES[self._rng.integers(len(TEST_STYLES))])
         color = COLORS[self._rng.integers(len(COLORS))] + self._rng.integers(-40, 41, 3)
         self._color = np.clip(color, 0, 255)
+        if self._red:
+            self._pattern = dark_world(self._rng)
         self._rays = _body_rays()
 
     def draw(self, gates, position, attitude):
@@ -65,6 +73,12 @@ class Scenery:
             image = cv2.remap(self._pattern, columns, rows, cv2.INTER_LINEAR,
                               borderMode=cv2.BORDER_WRAP)
         for gate in sorted(gates, key=lambda g: -np.linalg.norm(g.center - position)):
+            if self._red:
+                # The gate's own numbers, so that its marks are the same in every image.
+                own = int.from_bytes(np.append(gate.center, gate.yaw).tobytes(), "little")
+                red_gate(image, gate, position, attitude,
+                         np.random.default_rng([self._seed, own]))
+                continue
             if self._place:
                 depth = project(gate.center[None], position, attitude)[1][0]
             for polygon, shade in zip(bar_outlines(gate, position, attitude), _SHADES):
