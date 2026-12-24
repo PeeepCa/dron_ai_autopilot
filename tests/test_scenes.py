@@ -293,3 +293,15 @@ def test_the_dark_world_is_dark_with_brighter_outlines():
         assert 0.002 < np.mean(grey > np.median(grey) + 40) < 0.4
     assert np.array_equal(world(1), world(1))
     assert not np.array_equal(world(1), world(2))
+
+
+def test_marks_never_leave_the_bars():
+    for seed in range(3000):
+        assert np.abs(scenes._marks(np.random.default_rng(seed))).max() <= OUTER / 2, seed
+
+
+def test_a_ribbon_leaves_the_rest_of_the_image_as_it_was():
+    image = np.full((HEIGHT, WIDTH, 3), 100, np.uint8)
+    scenes._ribbon(np.random.default_rng(0), image, np.array([300.0, 100.0]))
+    changed = (image != 100).any(axis=2).mean()
+    assert 0 < changed < 0.5
