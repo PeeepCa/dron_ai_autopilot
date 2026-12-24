@@ -58,6 +58,20 @@ def test_start_picks_the_first_seed():
     assert detector.seen == set(range(IMAGES))
 
 
+def test_look_red_takes_the_red_test_scenes(monkeypatch):
+    looks = set()
+
+    def spy(seed, test=False, look=None):
+        looks.add((test, look))
+        return scene(seed)
+
+    detector = Fake()
+    monkeypatch.setattr(evaluate.scenes, "scene", spy)
+    args = ["--images", str(IMAGES), "--start", str(START), "--look", "red"]
+    assert evaluate.main(args, detector=detector) == 0
+    assert looks == {(True, "red")}
+
+
 def test_corners_shifted_by_3_px_fail():
     def shift(number, labels, found):
         return [Detection(d.corners + (3, 0), d.score) for d in found]
