@@ -1,0 +1,9 @@
+{
+  "url": "https://huggingface.co/datasets/Voxel51/gaussian_splatting/resolve/main/FO_dataset/train/point_cloud/iteration_30000/point_cloud.ply",
+  "sha256": "a4c1906ce0256f5cb2255aa078d18b468dc01d8604f6eda1aaf22b235147a7a1",
+  "licence": "Apache-2.0 according to the dataset page; the rights to the original photos are not cleared",
+  "metres_per_unit": 9.765265014803845,
+  "middle": [0.08468690514564514, 0.19207663834095, 0.2535156309604645],
+  "ground": [-0.009260615333914757, 0.6935169696807861, -0.5081967711448669],
+  "up": [-0.03009813465178013, -0.9939128160476685, 0.10597851127386093]
+}
