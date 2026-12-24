@@ -160,7 +160,47 @@ def test_the_speed_has_no_step_at_0_3_m_off():
 def test_the_speed_stays_between_the_slowest_and_the_top_speed(speed):
     for off in (0.01, 0.25, 0.3001, 0.31, 0.5, 1.0, 3.0, 20.0):
         for before in (0.001, 0.3, 2.0, 10.0, 25.0):
+            if off > 0.5 and before < 5:
+                continue  # too close to line up: it may go round instead
             wanted = wanted_speed(off, before, speed)
             assert MIN_SPEED - 1e-9 <= wanted <= speed + 1e-9, (off, before)
             if off < 0.3:
                 assert wanted == pytest.approx(speed), (off, before)
+
+
+FORWARD = np.array([np.cos(YAW), np.sin(YAW), 0.0])
+RIGHT = np.array([-np.sin(YAW), np.cos(YAW), 0.0])
+
+
+def gate_at(ahead, right=0.0, height=2.5, turn=0.0):
+    """Gate placed from the start, along and across YAW; `turn` is added to its yaw."""
+    center = ahead * FORWARD + right * RIGHT + [0.0, 0.0, -height]
+    return Gate(center, float((YAW + turn + np.pi) % (2 * np.pi) - np.pi))
+
+
+def flies_the_course(course, speed):
+    sim = RotorpyLink(course.start, course.start_yaw)
+    tracker = Tracker(course)
+    fly(sim, Controller(course, speed=speed), tracker, 20.0, until_finished=True)
+    assert tracker.finished, (
+        f"passed {tracker.next_gate} of {len(course.gates)} gates, "
+        f"at {sim.observe().exact.position.round(2)}"
+    )
+
+
+@pytest.mark.parametrize("speed", [4.0, 8.0])
+@pytest.mark.parametrize("past", [1.0, -1.0])  # m past the gate plane at the start
+def test_flies_round_to_a_gate_it_starts_beside(past, speed):
+    gate = gate_at(0.0)
+    start = gate.center + past * FORWARD + 2.0 * RIGHT
+    flies_the_course(Course(start, YAW, (gate,)), speed)
+
+
+@pytest.mark.parametrize("speed", [4.0, 8.0])
+@pytest.mark.parametrize("second", [
+    gate_at(10.0, height=2.0, turn=np.pi),
+    gate_at(10.0, right=3.0, height=5.0, turn=np.pi),
+    gate_at(18.0, height=5.0, turn=np.pi),
+], ids=["3 m lower", "beside", "8 m further"])
+def test_turns_back_for_a_gate_entered_in_the_opposite_direction(second, speed):
+    flies_the_course(Course(START, YAW, (gate_at(10.0, height=5.0), second)), speed)
