@@ -40,9 +40,9 @@ def _turn(angle):
 class VisionPilot:
     """Never reads `exact`: it steers from its own estimate, in a frame that starts at zero."""
 
-    def __init__(self, detector=None, tilt_gain=K_TILT, speed=CRUISE):
+    def __init__(self, detector=None, tilt_gain=K_TILT, speed=CRUISE, layout=None):
         self.detector = detector if detector is not None else Detector()
-        self.estimator = Estimator()
+        self.estimator = Estimator(layout or ())
         self.looked = None  # the last image looked at, as it was taken
         self.found, self.partials = [], []
         self._controller = Controller(Course(np.zeros(3), 0.0, ()), tilt_gain, speed)
@@ -68,7 +68,7 @@ class VisionPilot:
         controller.speed = self._speed
         if controller.next_gate < len(self._route):
             gate = self._route[controller.next_gate]
-            unseen = self._frame_time - gate.last_seen
+            unseen = (self._frame_time or 0.0) - gate.last_seen  # None before an image
             if unseen > BLIND and np.linalg.norm(gate.center - position) < 7:
                 controller.speed = min(self._speed, CRUISE)
 
@@ -106,6 +106,9 @@ class VisionPilot:
 
     def _choose(self, position, attitude):
         """Take the nearest likely gate as the next one (D48)."""
+        if self.estimator.layout:
+            self._route = list(self.estimator.gates)
+            return
         next_gate = self._controller.next_gate
         passed = self._route[:next_gate]
         if passed:
