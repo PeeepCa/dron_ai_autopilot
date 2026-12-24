@@ -45,3 +45,6 @@ One line per project term, so agents and humans use the same words:
 - place file: the scale, ground and upward direction of a place, and where the scan comes from
 - splat: one of the small coloured blobs a scan is made of
 - free air: the parts of a place at least 1.2 m away from scanned things
+- track: a fixed course copied from a real competition layout
+- layout: the rough positions of a track's gates that the pilot knows before the start
+- look: how gates and surroundings are drawn; `red` is like the competition's
