@@ -160,8 +160,8 @@ def test_the_speed_has_no_step_at_0_3_m_off():
 def test_the_speed_stays_between_the_slowest_and_the_top_speed(speed):
     for off in (0.01, 0.25, 0.3001, 0.31, 0.5, 1.0, 3.0, 20.0):
         for before in (0.001, 0.3, 2.0, 10.0, 25.0):
-            if off > 0.5 and before < 5:
-                continue  # too close to line up: it may go round instead
+            if off > 0.6 and before < MIN_SPEED * np.log(off / 0.3) / K_CROSS:
+                continue  # too close to line up: it goes round instead
             wanted = wanted_speed(off, before, speed)
             assert MIN_SPEED - 1e-9 <= wanted <= speed + 1e-9, (off, before)
             if off < 0.3:
@@ -204,3 +204,14 @@ def test_flies_round_to_a_gate_it_starts_beside(past, speed):
 ], ids=["3 m lower", "beside", "8 m further"])
 def test_turns_back_for_a_gate_entered_in_the_opposite_direction(second, speed):
     flies_the_course(Course(START, YAW, (gate_at(10.0, height=5.0), second)), speed)
+
+
+@pytest.mark.parametrize("along", [-0.3, 0.5])
+def test_does_not_leave_an_opening_it_fits_through_diagonally(along):
+    gate = gate_at(0.0)
+    controller = Controller(Course(gate.center - 5 * FORWARD, YAW, (gate,)), speed=8.0)
+    controller._velocity(gate.center - 5 * FORWARD)
+    cross = 0.5 * RIGHT + [0.0, 0.0, 0.5]
+    velocity = controller._velocity(gate.center + along * FORWARD + cross)
+    assert velocity @ FORWARD > 0
+    assert velocity @ cross < 0
