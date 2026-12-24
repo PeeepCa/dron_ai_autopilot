@@ -13,7 +13,7 @@ Fly our courses without the needless braking before gates, and fly races by visi
 - Races in a place have 7 gates, because a scan is good only near where it was filmed. The seed lays the course through the free air of the scan: 7 to 11 m between gates, turns up to 45 degrees, at least 1.2 m away from scanned things.
 - The scan is only a picture: the drone cannot crash into its objects. That is why the courses keep away from them.
 - Losing sight of the gates for a second just before a gate must not end a race: the pilot keeps flying to the remembered gates and does not turn back to a gate it has passed.
-- Drawing needs an NVIDIA graphics chip and new optional packages (gsplat, MIT; PyTorch). Everything else still runs without them. If they are missing, the program says so and stops.
+- Drawing needs an NVIDIA graphics chip and new optional packages (gsplat, Apache-2.0; PyTorch). Everything else still runs without them. If they are missing, the program says so and stops.
 - The scans are not stored in this repository. They are used for tests only, not for training, until their licences are clear.
 - The sensor errors, late images, the second without gates and the blur stay as in the earlier specs.
 
