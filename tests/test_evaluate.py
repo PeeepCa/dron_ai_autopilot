@@ -143,7 +143,7 @@ def add_a_tiny_gate(monkeypatch):
     corners = center + [(-4, -4), (4, -4), (4, 4), (-4, 4)]
     tiny = scenes.Label(corners, np.ones(4, bool), center, np.array((60.0, 0, 0)), 0.0)
 
-    def with_tiny(seed, test=False):
+    def with_tiny(seed, test=False, look=None):
         made = plain(seed, test=test)
         return scenes.Scene(made.image, made.attitude, made.labels + (tiny,), made.style)
 
