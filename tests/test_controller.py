@@ -215,3 +215,17 @@ def test_does_not_leave_an_opening_it_fits_through_diagonally(along):
     velocity = controller._velocity(gate.center + along * FORWARD + cross)
     assert velocity @ FORWARD > 0
     assert velocity @ cross < 0
+
+
+@pytest.mark.parametrize("speed", [4.0, 8.0])
+@pytest.mark.parametrize("past", [1.0, -1.0])
+def test_does_not_go_round_underneath(past, speed):
+    gate = gate_at(0.0)
+    start = gate.center + past * FORWARD + [0.0, 0.0, 1.0]
+    flies_the_course(Course(start, YAW, (gate,)), speed)
+
+
+@pytest.mark.parametrize("speed", [4.0, 8.0])
+def test_turns_back_near_the_ground_for_a_higher_gate(speed):
+    gates = gate_at(10.0, height=2.0), gate_at(18.0, height=2.5, turn=np.pi)
+    flies_the_course(Course(START, YAW, gates), speed)
