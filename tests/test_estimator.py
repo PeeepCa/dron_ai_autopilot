@@ -215,7 +215,7 @@ def test_two_gates_6_m_apart_are_kept_apart(second):
 def test_a_gate_missing_from_view_is_forgotten():
     hover = Hover()
     hover.images(12, REAL, OTHER)
-    (real,) = hover.near(REAL)
+    (real,), (false,) = hover.near(REAL), hover.near(OTHER)
     hover.images(8, REAL)
     assert list(hover.estimator.gates) == [real]
 
