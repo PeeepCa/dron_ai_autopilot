@@ -33,6 +33,7 @@ class Controller:
         self.k_att = np.array([tilt_gain, tilt_gain, K_YAW])
         self.gates = course.gates
         self.next_gate = 0
+        self.been_before = False  # the next gate's plane
         self.integral = np.zeros(3)
         self.time = None
 
@@ -72,16 +73,34 @@ class Controller:
             offset = position - gate.center
             along = offset @ axis
             cross = offset - along * axis
-            if self.next_gate > last or along < EXIT or np.abs(cross).max() > OPENING / 2:
+            if (self.next_gate > last or not self.been_before or along < EXIT
+                    or np.abs(cross).max() > OPENING / 2):
                 break
             self.next_gate += 1
+            self.been_before = False
+        self.been_before = self.next_gate <= last and (self.been_before or along < 0)
+
+        off = np.linalg.norm(cross)
+        if self.next_gate <= last and (
+            (along > 0 and not self.been_before)
+            or (max(np.linalg.norm(cross[:2]), abs(cross[2])) > 0.6
+                and -along < MIN_SPEED * np.log(off / CLOSE) / K_CROSS)
+        ):
+            # Beside or behind the gate, or too close to line up: go round to its front.
+            # Always sideways, because the ground may be close below the gate.
+            right = np.array([-axis[1], axis[0], 0.0])
+            side = right if cross @ right >= 0 else -right
+            way = side * 3.0 - 4.5 * axis - cross - along * axis
+            if along > -1.0 and abs(cross @ right) < 2.3:
+                way = side * 2.3  # clear of the frame first
+            distance = np.linalg.norm(way)
+            return way / distance * min(self.speed, 4.0, max(1.5, 1.5 * distance))
 
         speed = self.speed
         if self.next_gate > last:
             speed = np.clip(HOLD - along, -self.speed, self.speed)
         elif along < 0:
             # Slow down if the gate comes up before the drone is lined up.
-            off = np.linalg.norm(cross)
             if off > CLOSE:
                 speed = np.clip(-along * K_CROSS / np.log(off / CLOSE), MIN_SPEED, self.speed)
         velocity = speed * axis - K_CROSS * cross
