@@ -319,6 +319,43 @@ def test_a_gate_that_moves_during_the_approach_is_still_passed(side):
     assert abs(crossing[1] - side) < 0.3, crossing
 
 
+def test_at_12_m_per_s_the_drone_stays_close_to_the_line():
+    # The first legs of the qualifier: a turn, and 5 m down on 23 m.
+    course = tracks.track("qualifier1", 1008)[1]
+    controller = line.LineController(course, speed=12.0)
+    beside = []
+    for obs, _, tracker in fly(course, controller, 8.0, link=race._link(1008, course)):
+        if tracker.next_gate == 3:
+            break
+        if controller.ref is not None:
+            p, v = controller.ref
+            offset = obs.exact.position - p
+            along = v / max(np.linalg.norm(v), 1.0)
+            beside.append(np.linalg.norm(offset - offset @ along * along))
+    assert tracker.next_gate == 3
+    assert np.percentile(beside, 95) < 0.2, np.percentile(beside, [50, 95, 100])
+
+
+@pytest.mark.parametrize("shift", [0.4, -0.4])
+def test_gates_that_move_along_the_flight_change_the_time_not_the_speed(shift):
+    places = (12, 27, 42)
+    controller = line.LineController(Course(START, 0.0, row(*((x, 0) for x in places))), speed=10.0)
+    true = Course(START, 0.0, row(*((x + shift, 0) for x in places)))
+
+    def move(obs):
+        if obs.exact.position[0] > 20:
+            controller.gates = true.gates
+
+    speeds = []
+    for obs, _, tracker in fly(true, controller, 10.0, before_step=move):
+        if 19 < obs.exact.position[0] < 27:
+            speeds.append(obs.exact.velocity[0])
+        if tracker.finished:
+            break
+    assert tracker.finished
+    assert max(speeds) - min(speeds) < 0.4, (min(speeds), max(speeds))
+
+
 def test_gates_that_appear_during_the_flight_are_flown_without_stopping():
     course = random_course(1000)
     course = Course(course.start, course.start_yaw, course.gates[:5])
@@ -341,6 +378,57 @@ def test_gates_that_appear_during_the_flight_are_flown_without_stopping():
     assert tracker.finished, f"{tracker.next_gate} gates of {len(course.gates)}"
     assert controller.next_gate == len(course.gates)
     assert slowest > 3.0
+
+
+def test_gates_that_appear_just_before_the_one_flown_to_cause_no_loops():
+    course = random_course(1003)
+    controller = line.LineController(
+        Course(course.start, course.start_yaw, course.gates[:1]), speed=10.0)
+    controller.complete = False
+
+    def appear(obs):
+        count = len(controller.gates)
+        left = np.linalg.norm(controller.gates[-1].center - obs.exact.position)
+        if count < len(course.gates) and controller.next_gate == count - 1 and left < 1.8:
+            controller.gates = course.gates[:count + 1]
+
+    before = None
+    for obs, _, tracker in fly(course, controller, 20.0, before_step=appear):
+        now = controller.target, controller.curve[2] if controller.curve else 0.0
+        if before and now[0] == before[0] and now[1] > before[1] + 1.0:
+            pytest.fail(f"a loop of {now[1]:.1f} s before gate {now[0]}")
+        before = now if controller.curve else None
+        if tracker.finished:
+            break
+    assert tracker.finished
+
+
+@pytest.mark.parametrize("north, east, right, moves", [
+    (12.47, -2.5, 0.07, 0.53), (12.56, 2.49, -0.13, 0.26), (12.68, -2.57, -0.06, 0.61)])
+def test_a_line_corrected_towards_a_frame_is_replaced(north, east, right, moves):
+    # Beside the first gate, which is found 0.4 m nearer to the drone on its way round.
+    start = np.array([north, east, -2.0])
+    true = Course(start, 0.0, row((12, 0), (24, 0)))
+    controller = line.LineController(
+        Course(start, 0.0, row((12.4, right), (24.4, right))), speed=10.0)
+
+    def move(obs):
+        if obs.time >= moves:
+            controller.gates = true.gates
+
+    steps = 0
+    for obs, _, tracker in fly(true, controller, 15.0, before_step=move):
+        if (controller.curve and controller.target == 0 and controller.curve[2] > 0.2
+                and obs.time > moves + 0.05):
+            (p, v), left = controller.ref, controller.curve[2]
+            q = curve(p, v, true.gates[0].center, controller.end_velocity, left)[0]
+            offset = np.abs(q - true.gates[0].center)
+            far = offset[:, 1:].max(axis=1)[offset[:, 0] < 0.35]
+            steps += ((far > 0.5) & (far < 1.85)).any()
+        if tracker.finished:
+            break
+    assert tracker.finished
+    assert steps <= 12, f"{steps / 120:.2f} s on a line that is too near to the frame"
 
 
 def seen(t, position, velocity):
@@ -422,6 +510,23 @@ def test_without_a_plan_it_goes_on_towards_the_gate(monkeypatch, from_north):
             break
     assert calls, "autopilot.line.plan was not asked"
     assert nearest < 2, f"came no nearer than {nearest:.1f} m"
+
+
+@pytest.mark.parametrize("velocity, places", [
+    # Turned out by 18 degrees, where no line fits, and by 16 degrees, where only a loop does.
+    ((10.1, 3.3, -0.25), ((-0.9, -0.3, -2.0, 0), (6.8, 0.15, -1.06, 0), (12.7, 6.1, -2.3, 48))),
+    ((5.3, 8.4, 0.1), ((-1.0, -1.6, -2.1, 58), (2.0, 7.1, -2.0, 73), (9.7, 12.6, -2.0, 34)))])
+def test_past_a_gate_at_speed_it_turns_harder_when_no_quick_line_fits(velocity, places):
+    controller = line.LineController(
+        Course(START, 0.0, tuple(gate(*place, np.radians(yaw)) for *place, yaw in places)),
+        speed=10.0)
+    controller.complete = False
+    controller.next_gate = controller.target = 1
+    place, velocity = np.array([0.0, 0.0, -2.0]), np.array(velocity)
+    controller.ref, controller.age, controller.total = (place, velocity), 0.0, 1.0
+    controller.step(seen(0.0, place, velocity))
+    assert controller.curve is not None, "it brakes without a line"
+    assert controller.curve[2] < 3.0, f"{controller.curve[2]:.1f} s to a gate 7 m away"
 
 
 @pytest.mark.parametrize("complete", [True, False])
