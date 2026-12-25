@@ -3,6 +3,8 @@
 import select
 import socket
 import time
+from collections import deque
+from dataclasses import replace
 
 import cv2
 import numpy as np
@@ -32,10 +34,18 @@ class Client:
         self._simulator = None  # address the telemetry comes from
         self._imu = self._attitude = self._newest = None
         self._frame = self._frame_time = None
+        self._sense = getattr(autopilot, "sense", None)
+        self._samples, self._attitudes = deque(), deque()  # not yet given to `sense`
+        self._sensed = self._first_time = None  # newest observation given to `sense`, first time
+        self._blind = False  # no ATTITUDE messages came
 
     @property
     def frames_received(self):
         return self._frames.received
+
+    def close(self):
+        self._telemetry.close()
+        self._vision.close()
 
     @staticmethod
     def _bind(port):
@@ -65,8 +75,14 @@ class Client:
                 for msg in self._mav.parse_buffer(data) or ():
                     if msg.get_type() == "HIGHRES_IMU":
                         self._imu = msg
+                        if self._sense:
+                            self._samples.append(msg)
                     elif msg.get_type() == "ATTITUDE":
                         self._attitude = msg
+                        if self._sense:
+                            self._attitudes.append(msg)
+        if self._sense:
+            self._pass_on()
         return bool(ready)
 
     def run(self, seconds, running=lambda: True):
@@ -77,7 +93,8 @@ class Client:
             now = time.perf_counter()
             if end is not None and now >= end:
                 return
-            if self._imu and self._attitude and (deadline is None or now >= deadline):
+            known = self._sensed if self._sense else self._imu and self._attitude
+            if known and (deadline is None or now >= deadline):
                 if deadline is None:
                     deadline, end = now, now + seconds
                 if now >= heartbeat:
@@ -91,21 +108,49 @@ class Client:
             wait = POLL if deadline is None else deadline - time.perf_counter()
             self.receive(min(max(wait, 0.0), POLL))
 
-    def _observe(self):
-        imu, att = self._imu, self._attitude
-        if self._newest and self._newest.sim_time_ns / 1e9 != self._frame_time:
-            jpeg = np.frombuffer(self._newest.jpeg, np.uint8)
-            self._frame = cv2.imdecode(jpeg, cv2.IMREAD_COLOR)
-            self._frame_time = self._newest.sim_time_ns / 1e9
-        x, y, z, w = Rotation.from_euler("ZYX", [att.yaw, att.pitch, att.roll]).as_quat()
+    def _pass_on(self):
+        """Give `sense` every sample in turn, each with the attitude of its time."""
+        while self._samples:
+            imu, att = self._samples[0], None
+            if not self._blind:
+                ms = imu.time_usec // 1000
+                while self._attitudes and self._attitudes[0].time_boot_ms < ms:
+                    self._attitudes.popleft()
+                if self._attitudes:
+                    att = self._attitudes[0]
+                elif self._attitude or self._samples[-1].time_usec - imu.time_usec < 1e6:
+                    return  # it may still come
+                else:
+                    self._blind = True
+            self._samples.popleft()
+            self._sensed = self._observation(imu, att)
+            if self._first_time is None:
+                self._first_time = self._sensed.time
+            self._sense(self._sensed)
+
+    @staticmethod
+    def _observation(imu, att):
+        """One motion sample, without an image."""
+        attitude = None
+        if att:
+            x, y, z, w = Rotation.from_euler("ZYX", [att.yaw, att.pitch, att.roll]).as_quat()
+            attitude = np.array([w, x, y, z])
         return Observation(
             time=imu.time_usec / 1e6,
             gyro=np.array([imu.xgyro, imu.ygyro, imu.zgyro]),
             accel=np.array([imu.xacc, imu.yacc, imu.zacc]),
-            attitude=np.array([w, x, y, z]),
-            frame=self._frame,
-            frame_time=self._frame_time,
+            attitude=attitude,
         )
+
+    def _observe(self):
+        obs = self._sensed if self._sense else self._observation(self._imu, self._attitude)
+        taken = self._newest.sim_time_ns / 1e9 if self._newest else self._frame_time
+        # An image older than the first sample has no attitude in the estimator.
+        if taken != self._frame_time and taken + 1e-6 >= (self._first_time or 0.0):
+            jpeg = np.frombuffer(self._newest.jpeg, np.uint8)
+            self._frame = cv2.imdecode(jpeg, cv2.IMREAD_COLOR)
+            self._frame_time = taken
+        return replace(obs, frame=self._frame, frame_time=self._frame_time)
 
     def _command(self):
         obs = self._observe()
