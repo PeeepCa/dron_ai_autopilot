@@ -2,18 +2,19 @@
 
 An autopilot for a racing drone. The goal is the AI Grand Prix drone race. The same autopilot code is used in two places:
 
-- **Our simulator:** it uses RotorPy physics and flies random courses with 10 gates. It can also draw the pictures from 3D scans of real places (see [Real places](#real-places)).
+- **Our simulator:** it uses RotorPy physics and flies random courses with 10 gates. It can also draw the pictures from 3D scans of real places (see [Real places](#real-places)) and fly the layouts of two competition tracks (see [Competition tracks](#competition-tracks)).
 - **A stand-in:** our own program that imitates the UDP interface (MAVLink and camera packets) of the official simulator. It is not the official simulator.
 
 ## Present limits
 
 Please read these first.
 
-- The autopilot flies through gates only in our simulator. There the normal race gets the **exact position** of the drone and the **map of the gates**. The vision race gets neither (see [Flying by vision](#flying-by-vision)).
+- The autopilot flies through gates only in our simulator. There the normal race gets the **exact position** of the drone and the **map of the gates**. The vision race gets no position, and only a rough layout on the [competition tracks](#competition-tracks) (see [Flying by vision](#flying-by-vision)).
 - With the stand-in it gets no position. It **only holds the drone level**. The stand-in check tests the connection, timing and message format, not flying.
 - **Flying by vision works in our simulator only.** Its sensor errors are our own assumptions. It is **not proven** with real cameras, real motion blur, a rolling shutter or the official simulator. The normal top speed is 4 m/s; up to 8 m/s is an option (see [Fast flight and GPU](#fast-flight-and-gpu)). There is no learned controller.
 - ArduPilot and Betaflight fly only as programs on the PC, against our physics (see [Flight controllers](#flight-controllers)). No real board has been used.
 - Outside the vision race, the camera pictures of our simulator are plain drawings of gates and IMU data has no noise.
+- On the [competition tracks](#competition-tracks) only the layout is real. The gates are our own drawings, and the physics is ours.
 - In [real places](#real-places) only the pictures are real scans. The flights are still simulated.
 - Some drone and course values are our own guesses (see [docs/DECISIONS.md](docs/DECISIONS.md)).
 - It is not tested with the official simulator and has never flown real hardware. The detector was tested on real racing photos, with limits (see [Gate detector](#gate-detector)).
@@ -64,11 +65,12 @@ These commands are for Linux and the Jetson. The video commands in this table ha
 | Video by vision | `uv run python -m autopilot.video --vision --seed 0 --out /tmp/vision.mp4` |
 | Fast race by vision | `uv run python -m autopilot.race --vision --speed 8 --seeds 4` |
 | Fast video | `uv run python -m autopilot.video --vision --speed 8 --seed 0 --out fast.mp4` |
+| Track by vision | `uv run python -m autopilot.race --vision --track california --look red --speed 6 --seeds 4` |
 | Check | `uv run python -m autopilot.dcl.check --seconds 60` |
 | Stand-in | `uv run python -m autopilot.dcl.standin --seconds 5 --seed 0` |
 | Benchmark | `uv run --extra batched python scripts/bench_rotorpy.py --drones 1024 --steps 200` |
 | Video with detector | `uv run python -m autopilot.video --seed 0 --detect --out /tmp/detect.mp4` |
-| Evaluate detector | `uv run python -m autopilot.vision.evaluate --images 500` |
+| Evaluate detector | `uv run python -m autopilot.vision.evaluate --images 500` (also with `--look red`) |
 | Train detector | `uv run --extra train python -m autopilot.vision.train --minutes 45 --real data/real --out data/gates.onnx` |
 | Tests | `uv run --extra dev pytest -q` |
 
@@ -80,16 +82,16 @@ These commands are for Linux and the Jetson. The video commands in this table ha
 
 ## Flying by vision
 
-The pilot gets only camera pictures, motion sensor data (accelerometer and gyro) and attitude. It gets no position, gate map or gate count.
+The pilot gets only camera pictures, motion sensor data (accelerometer and gyro) and attitude. It gets no position, gate map or gate count (on the [competition tracks](#competition-tracks) it gets a rough layout).
 
-It finds whole and partly visible gates in each picture. It combines them with the motion data to estimate its own position and remember the gates. It picks the next gate ahead, and the same controller as in the normal race steers to it. If it knows no next gate, it turns left and right to look for one.
+It finds whole and partly visible gates in each picture. It combines them with the motion data to estimate its own position and remember the gates. It picks the next gate ahead, and the same controller as in the normal race steers to it. If it knows no next gate, it turns left and right to look for one. If it comes to a gate too far from the middle, it flies round and tries again. It slows down towards a near gate that it has not seen for 0.7 s.
 
 The vision race adds these errors. The official documents give no figures, so **they are our assumptions**:
 
 - Accelerometer: constant error up to 0.2 m/s² per axis, noise 0.3 m/s². 1% of samples are corrupt (not a number, or anywhere within 150 m/s²).
 - Gyro: constant error up to 0.01 rad/s per axis, noise 0.02 rad/s.
 - Attitude: constant tilt and heading error up to 0.5 degrees per axis.
-- Pictures arrive 67 ms late. They have patterned backgrounds (in [real places](#real-places), the scan), random gate colours, blur, noise, changing brightness and JPEG compression.
+- Pictures arrive 67 ms late. They have patterned backgrounds (in [real places](#real-places), the scan; with `--look red`, a dark world with red gates), random gate colours, blur, noise, changing brightness and JPEG compression.
 - For 1 s, starting 3 to 20 s into the race, no gate is visible.
 
 Pictures that are steeply rolled (more than about 34 degrees) are turned upright before the detector sees them.
@@ -118,7 +120,7 @@ Details: [specs/fly-by-vision.md](specs/fly-by-vision.md).
 - `--gpu` runs the detector with CUDA. It needs `--vision`, the extra `gpu` and Python 3.11 or newer, on Linux. If CUDA cannot be used, the program stops with an error. It was tried only on the Jetson.
 - Both options work with `autopilot.race` and `autopilot.fc.race`. The video has `--speed` only.
 
-**Measured on a 4-core Linux PC:** `uv run python -m autopilot.race --vision --speed 8 --seeds 100` finished **95 of 100** races, in 17.1 s on average. Before the softer braking (2026-12-23) it was 99 of 100, in 18.3 s.
+**Measured on a 4-core Linux PC** with `uv run python -m autopilot.race --vision --speed 8 --seeds 100`, and again with `--start 5000`: **100 and 98 of 100** races finished, in 17.3 s and 17.1 s on average. Before the pilot and detector changes of 2026-12-25 it was 95 and 97.
 
 Through the flight controllers at 6 m/s (seeds 0 to 9, `autopilot.fc.race --vision --speed 6`): **ArduPilot 10 of 10, Betaflight 10 of 10**. These race times include a wait on the start stand, so they are not comparable with the times above.
 
@@ -137,6 +139,40 @@ CPU and GPU found the same number of gates in 50 pictures.
 
 Details: [specs/fly-faster.md](specs/fly-faster.md).
 
+## Competition tracks
+
+`--track NAME` flies the layout of a real track of the 2026 season:
+
+- `qualifier1`: the first online qualifier, 6 gates, about 160 m, downhill. Another team read the positions out of the official simulator.
+- `california`: the physical qualifier, 10 gates and 11 passes in one lap. One gate is double and is flown twice. The table is from the organizers, as another team wrote it down.
+
+`--look red` draws red gates with white marks in a dark world, similar to the official simulator. Both options need `--vision`, work with `autopilot.race` and `autopilot.video`, and do not work with `--place`.
+
+```
+uv run python -m autopilot.race --vision --track california --look red --speed 6 --seeds 10
+uv run python -m autopilot.video --vision --track california --look red --speed 6 --seed 0 --out lap.mp4
+```
+
+Here the pilot knows the **rough layout** before the start. The real gates stand up to 0.5 m sideways, 0.2 m in height and 0.08 rad from it, different for each seed. It gets no position.
+
+**Measured on a 4-core Linux PC**, red look, seeds 0 to 9:
+
+| Track | Speed | Finished | Time on average |
+|---|---|---|---|
+| `qualifier1` | 8 m/s | 10 of 10 | 24.2 s |
+| `california`, one lap | 4 m/s | 10 of 10 | 33.1 s |
+| `california`, one lap | 6 m/s | 10 of 10 | 25.9 s |
+| `california`, one lap | 8 m/s | 9 of 10 | 23.6 s |
+
+**Not proven:**
+
+- We do not know if the pilot may know the layout in the next season. Without it, California was not finished in our trial (0 of 2).
+- Some details of the layouts are uncertain: if the positions of `qualifier1` are the middle of the opening, and the heights and the order at the double gate of `california`.
+- The gates and the world are our own drawings. In three pictures from a video of the official simulator, the detector found the near gate in two.
+- The tracks were not flown through the flight controllers.
+
+Details: [specs/real-tracks.md](specs/real-tracks.md).
+
 ## Real places
 
 `--place NAME` draws the pictures from a 3D scan of a real place (3D Gaussian splatting): `train`, `truck` or `playroom`. Our gates are drawn into them, and nearer things of the scan hide them. It works with `autopilot.race` and `autopilot.video`, only with `--vision`. A race has 7 gates, and the seed lays the course through the free air of the scan.
@@ -153,7 +189,7 @@ uv run --python 3.12 --extra places python -m autopilot.race --vision --speed 6 
 uv run --python 3.12 --extra places python -m autopilot.video --vision --speed 6 --place train --seed 0 --out place.mp4
 ```
 
-**Measured on a Jetson AGX Orin** (50 W mode), 7 gates, 6 m/s, seeds 0 to 9:
+**Measured on a Jetson AGX Orin** (50 W mode), 7 gates, 6 m/s, seeds 0 to 9, with the pilot and detector of 2026-12-24. The newer ones have not been flown there:
 
 | Place | Finished | Drawing, per picture |
 |---|---|---|
@@ -169,7 +205,7 @@ In both failed races the drone nearly stopped, saw the next gate only in part or
 - Our gates are drawn in. There are no real gates in the scans.
 - There are only three scans, and they are known public ones. Nothing is known about other places. Their size in metres is our assumption.
 - The flights are simulated.
-- The detector was not trained on such places. It sees false gates in playroom.
+- The detector was not trained on such places. The detector of 2026-12-24 saw false gates in playroom.
 
 Details: [specs/real-places.md](specs/real-places.md).
 
@@ -223,7 +259,7 @@ It finds the four inner corners of each gate in one picture. From the corners an
 - **Evaluate** tests `models/gates.onnx` on generated pictures and exits 0 only if all limits hold. `--model FILE` tests another model. `--start 100000` uses other pictures, for tuning. `--real data/real` also tests on the real test flights.
 - **Train** makes new pictures while it runs. `--real data/real` adds real ones; make that folder first (see [Real images](#real-images)) or leave the option out. It uses the GPU if there is one. **`--out` is overwritten at once with an untrained network, so always train to a new file name.**
 
-The committed model was trained for 45 minutes on the Jetson with real images. On 500 generated test images it found 98.89% of the gates 3 to 10 m away, with a median corner error of 0.54 px and 0.60 false gates per 100 images. On 1797 real images from 3 flights not used in training, it found 92.5%, with a median corner error of 1.24 px. A model trained for 10 minutes without real images found none of the real gates. One image took 22.8 ms on the Jetson's processor when the model was made (newer figures: [Fast flight and GPU](#fast-flight-and-gpu)). **The real test flights are in the same hall, with the same gate design, as the training flights. Nothing is known about other gates.** All figures: [models/README.md](models/README.md).
+The committed model was trained for 45 minutes on the Jetson with real images and both gate looks. On 500 generated test images it found 96.67% of the gates 3 to 10 m away, with a median corner error of 0.63 px and 0.40 false gates per 100 images; with the red look 100%, 0.55 px and 0.60. On 1797 real images from 3 flights not used in training, it found 88.7%, with a median corner error of 1.23 px. The model before found 92.5% there, but none of the red gates. A model trained for 10 minutes without real images found none of the real gates. One image took 22.7 ms on the Jetson's processor (newer figures: [Fast flight and GPU](#fast-flight-and-gpu)). **The real test flights are in the same hall, with the same gate design, as the training flights. Nothing is known about other gates.** All figures: [models/README.md](models/README.md).
 
 ### Real images
 
@@ -261,5 +297,6 @@ After `wt-done.sh`, tick the task in `docs/TASKS.md` on `main` and commit.
 - [specs/flight-controllers.md](specs/flight-controllers.md): what the flight controller batch must do
 - [specs/fly-faster.md](specs/fly-faster.md): what the faster flight batch must do
 - [specs/real-places.md](specs/real-places.md): what the softer braking and real places batch must do
+- [specs/real-tracks.md](specs/real-tracks.md): what the competition tracks batch must do
 - [models/README.md](models/README.md): how the committed model was trained and its figures
 - [DISCLOSURE.md](DISCLOSURE.md): AI tools and open-source software used

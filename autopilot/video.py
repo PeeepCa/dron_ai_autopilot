@@ -1,4 +1,4 @@
-"""One race filmed from the drone: `python -m autopilot.video --seed N --out FILE.mp4 [--detect | --vision [--speed V] [--place NAME]]`."""
+"""One race filmed from the drone: `python -m autopilot.video --seed N --out FILE.mp4 [--detect | --vision [--speed V] [--place NAME | --track NAME --look red]]`."""
 
 import argparse
 import sys
@@ -7,7 +7,7 @@ from collections import deque
 import cv2
 import numpy as np
 
-from autopilot import camera, race
+from autopilot import camera, race, tracks
 from autopilot.course import random_course
 from autopilot.sim.place import Place
 from autopilot.vision.detector import Detector
@@ -107,10 +107,14 @@ def record(seed, path, detector=None):
     return result, frames
 
 
-def record_vision(seed, path, detector=None, speed=None, place=None):
+def record_vision(seed, path, detector=None, speed=None, place=None, track=None,
+                  look=None):
     """Fly one race by vision into an MP4; returns its race.VisionResult and the frame count."""
     writer = _writer(path)
-    course = place.course(seed) if place else random_course(seed)
+    if track:
+        course = tracks.track(track, seed)[1]
+    else:
+        course = place.course(seed) if place else random_course(seed)
     drawn = deque()  # (image, attitude), from the one last looked at on
     frames = 0
 
@@ -138,7 +142,7 @@ def record_vision(seed, path, detector=None, speed=None, place=None):
         frames += 1
 
     result = race.fly_by_vision(seed, detector=detector or Detector(), on_step=film, speed=speed,
-                                place=place)
+                                place=place, track=track, look=look)
     writer.release()
     return result, frames
 
@@ -152,9 +156,16 @@ def main(argv=None, detector=None):
     mode.add_argument("--vision", action="store_true", help="film a flight by vision")
     parser.add_argument("--speed", type=float, help="top speed in m/s, 2 to 8, with 10 ms exposure")
     parser.add_argument("--place", metavar="NAME", help="race in the 3D scan of a real place")
+    parser.add_argument("--track", choices=sorted(tracks.TRACKS), help="race on a competition track")
+    parser.add_argument("--look", choices=("red",), help="red gates before a dark world")
     args = parser.parse_args(argv)
     if args.speed is not None and not (args.vision and 2 <= args.speed <= 8):
         parser.error("--speed needs --vision and must be from 2 to 8")
+    for option, value in (("--track", args.track), ("--look", args.look)):
+        if value and not args.vision:
+            parser.error(f"{option} needs --vision")
+        if value and args.place is not None:
+            parser.error(f"{option} cannot be used with --place")
     place = None
     if args.place is not None:
         if not args.vision:
@@ -175,7 +186,8 @@ def main(argv=None, detector=None):
             return found
 
     if args.vision:
-        result, frames = record_vision(args.seed, args.out, detector, args.speed, place)
+        result, frames = record_vision(args.seed, args.out, detector, args.speed, place,
+                                       args.track, args.look)
     else:
         result, frames = record(args.seed, args.out, detect)
     print(f"seed {result.seed}: {result.reason}, {result.gates} gates in {result.time:.2f} s, "

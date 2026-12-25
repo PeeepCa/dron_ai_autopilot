@@ -1,4 +1,4 @@
-"""Races by seed: `python -m autopilot.race [--vision [--speed V] [--gpu] [--place NAME]] [--start N] --seeds N`."""
+"""Races by seed: `python -m autopilot.race [--vision [--speed V] [--gpu] [--place NAME | --track NAME --look red]] [--start N] --seeds N`."""
 
 import argparse
 import multiprocessing
@@ -13,6 +13,7 @@ from functools import partial
 import cv2
 import numpy as np
 
+from autopilot import tracks
 from autopilot.controller import CRUISE, Controller
 from autopilot.course import Tracker, random_course
 from autopilot.pilot import VisionPilot
@@ -79,17 +80,23 @@ def fly(seed, controller=None, on_step=None):
             return Result(seed, reason, tracker.next_gate, obs.time)
 
 
-def fly_by_vision(seed, detector=None, on_step=None, speed=None, place=None):
+def fly_by_vision(seed, detector=None, on_step=None, speed=None, place=None, track=None,
+                  look=None):
     """One race by images and motion samples; exact state only feeds the simulator and score.
 
     `on_step(obs, tracker, pilot, image)` sees the start and every physics step.
     """
-    course = place.course(seed) if place else random_course(seed)
+    layout = None
+    if track:
+        layout, course = tracks.track(track, seed)
+    else:
+        course = place.course(seed) if place else random_course(seed)
     link = _link(seed, course)
     sensors = Sensors(seed)
-    scenery = Scenery(seed, 0.0 if speed is None else EXPOSURE, place)
+    scenery = Scenery(seed, 0.0 if speed is None else EXPOSURE, place, look)
     tracker = Tracker(course)
-    pilot = VisionPilot(detector, speed=CRUISE if speed is None else speed)
+    pilot = VisionPilot(detector, speed=CRUISE if speed is None else speed,
+                        layout=layout)
     obs = link.observe()
     reason = frame_time = None
     worst, image_times = 0.0, []
@@ -121,8 +128,8 @@ def fly_by_vision(seed, detector=None, on_step=None, speed=None, place=None):
                         worst, error, 1000 * float(np.median(image_times)))
 
 
-def _fly_on_gpu(seed, speed):
-    return fly_by_vision(seed, detector=Detector(gpu=True), speed=speed)
+def _fly_on_gpu(seed, speed, track, look):
+    return fly_by_vision(seed, detector=Detector(gpu=True), speed=speed, track=track, look=look)
 
 
 def main(argv=None):
@@ -133,6 +140,8 @@ def main(argv=None):
     parser.add_argument("--speed", type=float, help="top speed in m/s, 2 to 8, with 10 ms exposure")
     parser.add_argument("--gpu", action="store_true", help="run the detector with CUDA")
     parser.add_argument("--place", metavar="NAME", help="race in the 3D scan of a real place")
+    parser.add_argument("--track", choices=sorted(tracks.TRACKS), help="race on a competition track")
+    parser.add_argument("--look", choices=("red",), help="red gates before a dark world")
     args = parser.parse_args(argv)
     if args.seeds < 1:
         parser.error("--seeds must be at least 1")
@@ -142,6 +151,11 @@ def main(argv=None):
         parser.error("--speed needs --vision and must be from 2 to 8")
     if args.gpu and not args.vision:
         parser.error("--gpu needs --vision")
+    for option, value in (("--track", args.track), ("--look", args.look)):
+        if value and not args.vision:
+            parser.error(f"{option} needs --vision")
+        if value and args.place is not None:
+            parser.error(f"{option} cannot be used with --place")
     place = None
     if args.place is not None:
         if not args.vision:
@@ -158,7 +172,8 @@ def main(argv=None):
 
     race = fly
     if args.vision:
-        race = partial(_fly_on_gpu if args.gpu else fly_by_vision, speed=args.speed)
+        race = partial(_fly_on_gpu if args.gpu else fly_by_vision, speed=args.speed,
+                       track=args.track, look=args.look)
     if place:
         # The scan is on the graphics chip: the seeds are flown here, one after another.
         race = partial(fly_by_vision, detector=Detector(gpu=True) if args.gpu else None,

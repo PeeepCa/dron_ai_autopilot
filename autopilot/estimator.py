@@ -64,15 +64,28 @@ class KnownGate:
 class Estimator:
     """Kalman filter in the drone's own frame, which starts at zero."""
 
-    def __init__(self):
-        self.gates = []
-        self._x = np.zeros(DRONE)
-        self._P = np.diag([1e-6] * 3 + [1e-4] * 3 + [0.09] * 3)
+    def __init__(self, layout=()):
+        """`layout`: roughly known gates (centre from the start, yaw), in flying order."""
+        self.layout = tuple(layout)
+        self.gates, places = [], {}
+        self._slots = {}  # gate index to its number in the state, if that differs
+        for index, gate in enumerate(self.layout):
+            # Entries with the same centre are one gate, with one place in the state.
+            self._slots[index] = places.setdefault(tuple(gate.center), len(places))
+            self.gates.append(
+                KnownGate(np.array(gate.center, float), gate.yaw, 0.0, 100.0, True, seen=99)
+            )
+        self._x = np.concatenate((np.zeros(DRONE), *places))
+        self._P = np.diag([1e-6] * 3 + [1e-4] * 3 + [0.09] * 3 + [0.4**2] * 3 * len(places))
         # (time, attitude, accel); the state is at the time of the first one.
         self._samples = deque()
         self._accel = None
         self._attitude = np.array([1.0, 0.0, 0.0, 0.0])
         self._replaced = 0
+
+    def _where(self, index):
+        """Where the centre of `gates[index]` is in the state."""
+        return _gate(self._slots.get(index, index))
 
     @property
     def accel_error(self):
@@ -132,7 +145,7 @@ class Estimator:
         for offset, yaw, full in sorted(usable, key=lambda s: np.linalg.norm(s[0])):
             self._take(frame_time, offset, yaw, full, used)
         for index, gate in enumerate(self.gates):
-            gate.center = self._x[_gate(index)].copy()
+            gate.center = self._x[self._where(index)].copy()
 
     def _predict(self, rotation, accel, dt):
         x = self._x
@@ -149,6 +162,8 @@ class Estimator:
 
     def _forget(self, frame_time, sightings):
         """Drop gates seen only a few times, and gates missing from where they should show."""
+        if self.layout:
+            return
         axes = None
         known = any(
             gate.seen >= 12 and np.linalg.norm(s[0] - (self._x[_gate(i)] - self._x[POSITION])) < 2
@@ -207,10 +222,10 @@ class Estimator:
         for index in range(len(self.gates)):
             if index in used:
                 continue
-            residual = offset - (self._x[_gate(index)] - self._x[POSITION])
+            residual = offset - (self._x[self._where(index)] - self._x[POSITION])
             H = np.zeros((3, len(self._x)))
             H[:, POSITION] = -np.eye(3)
-            H[:, _gate(index)] = np.eye(3)
+            H[:, self._where(index)] = np.eye(3)
             S = H @ self._P @ H.T + R
             score = residual @ np.linalg.solve(S, residual)
             gap = np.linalg.norm(residual)
@@ -221,8 +236,12 @@ class Estimator:
         if best:
             _, index, H, S, residual = best
             self._correct(index, H, S, R, residual, full)
-            self._match(self.gates[index], frame_time, offset, yaw, full)
-            used.add(index)
+            for other in range(len(self.gates)):
+                if self._where(other) == self._where(index):
+                    self._match(self.gates[other], frame_time, offset, yaw, full)
+                    used.add(other)
+            return
+        if self.layout:
             return
         seen_at = self._x[POSITION] + offset
         gaps = [
@@ -274,7 +293,7 @@ class Estimator:
         K = np.linalg.solve(S, H @ self._P).T
         if gate.seen < 10 or not (full or gate.full):
             own = np.zeros_like(K)
-            own[_gate(index)] = K[_gate(index)]
+            own[self._where(index)] = K[self._where(index)]
             K = own
         self._x = self._x + K @ residual
         M = np.eye(len(self._x)) - K @ H
@@ -285,7 +304,9 @@ class Estimator:
         weight = _yaw_weight(offset, full)
         turn = (yaw - gate.yaw + np.pi) % (2 * np.pi) - np.pi
         # A yaw far from the average counts only if it is better than all before.
-        if abs(turn) < 0.6 or gate.yaw_weight < weight:
+        if self.layout and abs(turn) >= 0.6:
+            pass  # seen from behind
+        elif abs(turn) < 0.6 or gate.yaw_weight < weight:
             gate.yaw += turn * weight / (weight + gate.yaw_weight)
             gate.yaw_weight = min(gate.yaw_weight + weight, 2e4)
         else:

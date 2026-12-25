@@ -3,7 +3,7 @@
 ## Directory layout
 ```
 autopilot/types.py       Observation, Command, Autopilot
-autopilot/course.py      courses, pass/hit checks
+autopilot/course.py      courses, checks; tracks.py
 autopilot/sim/           RotorPy, motor link, errors, scenery, scans
 autopilot/controller.py  steers from position
 autopilot/estimator.py   position, gates from sightings

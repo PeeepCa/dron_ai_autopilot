@@ -313,8 +313,10 @@ def film_by_vision(tmp_path, monkeypatch, reason, argv=(), speeds=None, roll=0.0
         texts.append((len(frames), text))
         return put_text(image, text, *args, **kwargs)
 
-    def fly_by_vision(seed, detector=None, on_step=None, speed=None, place=None):
+    def fly_by_vision(seed, detector=None, on_step=None, speed=None, place=None, track=None,
+                      look=None):
         assert place is None, "a place without --place"
+        assert track is None and look is None, "a track or a look without the option"
         if speeds is not None:
             speeds.append(speed)
         start = random_course(seed).start
@@ -504,7 +506,8 @@ def test_vision_video_in_a_place_shows_its_images_and_its_course(tmp_path, monke
 def test_vision_video_passes_the_place_and_the_speed_on(tmp_path, monkeypatch):
     place, flights = StandInPlace(), []
 
-    def fake(seed, detector=None, on_step=None, speed=None, place=None):
+    def fake(seed, detector=None, on_step=None, speed=None, place=None, track=None, look=None):
+        assert track is None and look is None, "a track or a look without the option"
         flights.append((seed, speed, place))
         return race.VisionResult(seed, "finished", 2, 5.0, 0.9, 0.5, 5.0)
 
@@ -542,3 +545,87 @@ def test_video_with_a_missing_scan_is_a_usage_error(tmp_path, monkeypatch, capsy
     monkeypatch.delenv("PLACES_DIR", raising=False)
     place_usage_error(tmp_path, monkeypatch, capsys,
                       ["--vision", "--place", "train"], "PLACES_DIR")
+
+
+def test_vision_video_of_a_track_in_the_red_look(tmp_path, monkeypatch, capsys):
+    from autopilot.tracks import track
+
+    looks, layouts, texts = [], [], []
+    put_text = cv2.putText
+
+    class Scenery(race.Scenery):
+        def __init__(self, seed, exposure=0.0, place=None, look=None):
+            looks.append(look)
+            super().__init__(seed, exposure, place, look)
+
+    class Pilot(race.VisionPilot):
+        def __init__(self, *args, layout=None, **kwargs):
+            layouts.append(layout)
+            super().__init__(*args, layout=layout, **kwargs)
+
+    def spy(image, text, *args, **kwargs):
+        texts.append(text)
+        return put_text(image, text, *args, **kwargs)
+
+    monkeypatch.setattr(race, "Scenery", Scenery)
+    monkeypatch.setattr(race, "VisionPilot", Pilot)
+    monkeypatch.setattr(race, "VISION_TIME_LIMIT", 0.5)
+    monkeypatch.setattr(cv2, "putText", spy)
+    path = tmp_path / "track.mp4"
+
+    with pytest.raises(SystemExit) as stop:
+        video.main(["--vision", "--track", "california", "--look", "red", "--seed", "0",
+                    "--out", str(path)])
+
+    assert stop.value.code == 1
+    assert looks == ["red"]
+    layout, = layouts
+    assert np.array_equal([g.center for g in layout],
+                          [g.center for g in track("california", 0)[0]])
+    assert len(read(path)[-1]) == 16
+    assert "gate 1/11" in texts and not any(text.endswith("/10") for text in texts)
+    # The position error is counted from the track's start.
+    errors = [float(text.split()[2]) for text in texts if text.startswith("position error")]
+    assert errors and max(errors) < 1
+    assert "time limit" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("argv, name, look", [
+    (["--track", "qualifier1"], "qualifier1", None),
+    (["--look", "red"], None, "red"),
+])
+def test_vision_video_passes_the_track_and_the_look_on(tmp_path, monkeypatch, argv, name, look):
+    flights = []
+
+    def fake(seed, detector=None, on_step=None, speed=None, place=None, track=None, look=None):
+        flights.append((seed, speed, place, track, look))
+        return race.VisionResult(seed, "finished", 6, 5.0, 0.9, 0.5, 5.0)
+
+    monkeypatch.setattr(race, "fly_by_vision", fake)
+    with pytest.raises(SystemExit) as stop:
+        video.main(["--vision", "--speed", "6", "--seed", "3", "--out", str(tmp_path / "v.mp4"),
+                    *argv], detector=StandIn())
+    assert not stop.value.code
+    assert flights == [(3, 6.0, None, name, look)]
+
+
+@pytest.mark.parametrize("argv, words", [
+    (["--track", "california"], ["--track", "--vision"]),
+    (["--detect", "--look", "red"], ["--look", "--vision"]),
+    (["--vision", "--place", "train", "--track", "california"], ["--track", "--place"]),
+    (["--vision", "--place", "train", "--look", "red"], ["--look", "--place"]),
+    (["--vision", "--track", "nowhere"], ["--track", "qualifier1", "california"]),
+    (["--vision", "--look", "blue"], ["--look", "red"]),
+])
+def test_video_wrong_use_of_track_or_look_is_a_usage_error(
+        tmp_path, monkeypatch, capsys, argv, words):
+    monkeypatch.setattr(video, "Place", lambda name: StandInPlace())
+    for name in ("fly", "fly_by_vision"):
+        monkeypatch.setattr(race, name, lambda *a, **k: pytest.fail("flew"))
+    path = tmp_path / "no.mp4"
+    with pytest.raises(SystemExit) as stop:
+        video.main(["--seed", "0", "--out", str(path), *argv], detector=StandIn())
+    message = capsys.readouterr().err.strip().splitlines()[-1]
+    assert stop.value.code == 2 and not path.exists()
+    assert "unrecognized" not in message
+    assert all(word in message for word in words), message
