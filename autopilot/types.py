@@ -21,7 +21,7 @@ class Observation:
     time: float  # simulation time in s
     gyro: np.ndarray  # rates about [forward, right, down] body axes in rad/s
     accel: np.ndarray  # specific force along [forward, right, down] body axes in m/s^2
-    attitude: np.ndarray  # unit quaternion [w, x, y, z], unitless, rotating body to NED
+    attitude: np.ndarray | None  # unit quaternion [w, x, y, z], unitless, rotating body to NED; None if not sent
     frame: np.ndarray | None = None  # uint8 image (rows, columns, BGR); x right, y down
     frame_time: float | None = None  # simulation time of the frame in s
     exact: ExactState | None = None  # world NED, m and m/s
