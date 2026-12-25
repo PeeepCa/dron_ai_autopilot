@@ -124,9 +124,9 @@ Details: [specs/fly-by-vision.md](specs/fly-by-vision.md).
 - `--gpu` runs the detector with CUDA. In `autopilot.race` it needs `--vision`. It needs the extra `gpu` and Python 3.11 or newer, on Linux. If CUDA cannot be used, the program stops with an error. It was tried only on the Jetson.
 - Both options work with `autopilot.race`, `autopilot.fc.race` and `autopilot.dcl.race`. The video has `--speed` only.
 
-**Measured on a 4-core Linux PC** with `uv run python -m autopilot.race --vision --speed 8 --seeds 100` and the new detector: RESULT_PENDING.
+**Measured on a 4-core Linux PC** with `uv run python -m autopilot.race --vision --speed 8 --seeds 100` and the new detector: **98 of 100 races finished**, 17.1 s on average.
 
-Through the flight controllers at 6 m/s (seeds 0 to 9, `autopilot.fc.race --vision --speed 6`): **ArduPilot 10 of 10, Betaflight 10 of 10**. These race times include a wait on the start stand, so they are not comparable with the times above.
+Through the flight controllers at 6 m/s (seeds 0 to 9, `autopilot.fc.race --vision --speed 6`): **ArduPilot 10 of 10, Betaflight 10 of 10**, measured with the detector of 2026-12-24. These race times include a wait on the start stand, so they are not comparable with the times above.
 
 **Do not use 8 m/s through a flight controller**; 6 m/s is the speed we require there. With the old braking, 8 m/s finished 4 of 10 (ArduPilot) and 7 of 10 (Betaflight).
 
@@ -165,16 +165,15 @@ Here the pilot knows the **rough layout** before the start. The real gates stand
 
 | Track | Speed | Finished | Time on average |
 |---|---|---|---|
-| `qualifier1` | 8 m/s | RESULT_PENDING | RESULT_PENDING |
-| `california`, one lap | 4 m/s | RESULT_PENDING | RESULT_PENDING |
-| `california`, one lap | 6 m/s | RESULT_PENDING | RESULT_PENDING |
-| `california`, one lap | 8 m/s | RESULT_PENDING | RESULT_PENDING |
+| `qualifier1` | 8 m/s | 10 of 10 | 24.3 s |
+| `california`, one lap | 6 m/s | 10 of 10 | 25.9 s |
+| `california`, one lap | 8 m/s | 10 of 10 | 23.5 s |
 
 **Not proven:**
 
 - We do not know if the pilot may know the layout in the next season. Without it, California was not finished in our trial (0 of 2).
 - Some details of the layouts are uncertain: if the positions of `qualifier1` are the middle of the opening, and the heights and the order at the double gate of `california`.
-- The gates and the world are our own drawings. In three pictures from a video of the official simulator, the detector of 2026-12-24 found the near gate in two.
+- The gates and the world are our own drawings. The detector finds the near gate in all three pictures we have from a video of the official simulator.
 - The tracks were not flown through the flight controllers.
 
 Details: [specs/real-tracks.md](specs/real-tracks.md).
@@ -201,14 +200,14 @@ uv run python -m autopilot.dcl.race --no-attitude --track california --look red 
 
 | Course | Attitude messages | Speed | Finished | Time on average |
 |---|---|---|---|---|
-| Random | yes | 8 m/s | 19 of 20 (one reached the time limit) | 17.2 s |
+| Random | yes | 8 m/s | 20 of 20 | 17.4 s |
 | `qualifier1`, red | yes | 8 m/s | 10 of 10 | 24.3 s |
-| `california`, red | yes | 6 m/s | 10 of 10 | 25.9 s |
+| `california`, red | yes | 6 m/s | 10 of 10 | 26.0 s |
 | Random | no | 6 m/s | 10 of 10 | 20.3 s |
-| `qualifier1`, red | no | 6 m/s | 10 of 10 | 31.4 s |
-| `california`, red | no | 6 m/s | 10 of 10 (see below) | 26.0 s |
+| `qualifier1`, red | no | 6 m/s | 10 of 10 | 31.3 s |
+| `california`, red | no | 6 m/s | 10 of 10 | 26.0 s |
 
-In one race of the last row the stand-in skipped 11% of its pictures, more than our limit of 10%. That race is being repeated.
+**On a Jetson AGX Orin at 50 W**, `--speed 6 --seeds 5`: 5 of 5 races finished, 20.5 s on average, commands at 59.7 to 59.9 Hz, no picture lost, at most 12 skipped per race.
 
 **Not proven:**
 
@@ -305,9 +304,9 @@ It finds the four inner corners of each gate in one picture. From the corners an
 
 - `--detect` draws the found corners, distance and score on the video.
 - **Evaluate** tests `models/gates.onnx` on generated pictures and exits 0 only if all limits hold. `--model FILE` tests another model. `--start 100000` uses other pictures, for tuning. `--real data/real` also tests on the real test flights.
-- **Train** makes new pictures while it runs. `--real data/real` adds real ones; make that folder first (see [Real images](#real-images)) or leave the option out. It uses the GPU if there is one. **`--out` is overwritten at once with an untrained network, so always train to a new file name.**
+- **Train** makes new pictures while it runs. `--real data/real` adds real ones; make that folder first (see [Real images](#real-images)) or leave the option out. It uses the GPU if there is one. **`--out` is overwritten at once with an untrained network, so always train to a new file name.** `--resume MODEL` goes on from a trained model instead of starting new.
 
-The new detector is trained on the Jetson with real images, both gate looks and the track line. On 500 generated test images: RESULT_PENDING. On 1797 real images from 3 flights not used in training: RESULT_PENDING.
+The new detector is trained on the Jetson with real images, both gate looks and the track line. On 500 generated test images it finds 96.67% of the gates 3 to 10 m away, and 98.98% with the red look. On 1797 real images from 3 flights not used in training it finds 89.0%.
 
 The model of 2026-12-24, trained without the track line, found 96.67% of the generated gates 3 to 10 m away (100% with the red look) and 88.7% of the real ones. **The real test flights are in the same hall, with the same gate design, as the training flights. Nothing is known about other gates.** All figures: [models/README.md](models/README.md).
 
