@@ -197,33 +197,83 @@ def red_gate(image, gate, position, attitude, rng):
     paint(_marks(rng), [rng.uniform(215, 255)] * 3)
 
 
-def _ribbon(rng, image, end, clear=()):
-    """A cyan band from the bottom of the image to `end`, unless it would cover a `clear` point."""
-    start = np.array([rng.uniform(0.1, 0.9) * WIDTH, HEIGHT + 10])
-    bend = (start + end) / 2 + rng.uniform(-150, 150, 2)
-    t = np.linspace(0, 1, 30)[:, None]
-    path = (1 - t)**2 * start + 2 * t * (1 - t) * bend + t**2 * end
-    half = (1 - t) * rng.uniform(15, 60) + 1
-    side = np.array([1.0, 0.0])
-    left, right = path - half * side, path + half * side
-    band = np.round(np.vstack((left, right[::-1]))).astype(np.int32)
-    mask = np.zeros((HEIGHT, WIDTH), np.uint8)
-    cv2.fillPoly(mask, [band], 255)
-    mask = cv2.dilate(mask, np.ones((25, 25)))
-    if any(mask[int(v), int(u)] for u, v in clear):
+def track_line(start, gates):
+    """Left and right edge (N, 3) of the track line: from `start` through the gates in order."""
+    low = np.array([0.0, 0.0, 0.6])
+    points = [np.asarray(start, float), *[g.center + low for g in gates]]
+    first = np.arctan2(*(points[1] - points[0])[[1, 0]])
+    yaws = [first, *[g.yaw for g in gates]]
+    ahead = [np.array([np.cos(y), np.sin(y), 0.0]) for y in yaws]
+    path, way = [], []
+    for a, b, u, v in zip(points, points[1:], ahead, ahead[1:]):
+        length = np.linalg.norm(b - a)
+        t = np.linspace(0, 1, max(4, int(length / 0.7)), endpoint=False)[:, None]
+        path.append((2 * t**3 - 3 * t**2 + 1) * a + (t**3 - 2 * t**2 + t) * length * u
+                    + (3 * t**2 - 2 * t**3) * b + (t**3 - t**2) * length * v)
+        way.append(6 * (t**2 - t) * (a - b) + (3 * t**2 - 4 * t + 1) * length * u
+                   + (3 * t**2 - 2 * t) * length * v)
+    path = np.vstack((*path, points[-1]))
+    way = np.vstack((*way, ahead[-1]))
+    side = np.stack((-way[:, 1], way[:, 0], 0 * way[:, 0]), axis=1)
+    # Where the line runs straight up there is no side, and it narrows to a point.
+    side *= 0.7 / np.maximum(np.linalg.norm(side, axis=1, keepdims=True), 1e-6)
+    return path - side, path + side
+
+
+def _draw_line(image, edges, position, attitude, near, far):
+    """Draws the stretches of the line that are between `near` and `far` m from the drone."""
+    left, right = edges
+    middle = (left[:-1] + right[:-1] + left[1:] + right[1:]) / 4
+    distance = np.linalg.norm(middle - position, axis=1)
+    chosen = np.flatnonzero((distance > near) & (distance <= far))
+    if not len(chosen):
         return
-    color = np.array([rng.uniform(200, 255), rng.uniform(180, 240), rng.uniform(0, 60)])
-    over = image.copy()
-    cv2.fillPoly(over, [band], (color * 0.7).tolist(), cv2.LINE_AA)
-    share = rng.uniform(0.5, 0.9)
-    cv2.addWeighted(over, share, image, 1 - share, 0, dst=image)
-    for edge in (left, right):
-        cv2.polylines(image, [np.round(edge).astype(np.int32)], False, color.tolist(),
-                      int(rng.integers(1, 4)), cv2.LINE_AA)
+    l, r = (_camera_frame(edge, position, attitude) for edge in edges)
+    mask = np.zeros((HEIGHT, WIDTH), np.uint8)
+    lines = []
+    for i in chosen:
+        quad = np.array((l[i], l[i + 1], r[i + 1], r[i]))
+        front = quad[:, 2] >= NEAR
+        if not front.all():
+            if not front.any():
+                continue
+            quad = _clip(quad)
+        pixels = _pixels(quad)
+        if (pixels.max(axis=0) < 0).any() or (pixels.min(axis=0) > (WIDTH, HEIGHT)).any():
+            continue
+        cv2.fillConvexPoly(mask, np.round(pixels * 16).astype(np.int32), 255, cv2.LINE_AA, 4)
+        for edge in (l, r):
+            part = edge[i:i + 2]
+            if not (part[:, 2] >= NEAR).all():
+                part = _clip(part)
+            if len(part):
+                width = int(np.clip(14 / part[:, 2].mean(), 1, 7))
+                lines.append((np.round(_pixels(part) * 16).astype(np.int32), width))
+    # One blend for the whole stretch, so that its pieces do not add up.
+    x, y, wide, tall = cv2.boundingRect(mask)
+    if wide:
+        box = image[y:y + tall, x:x + wide]
+        half = cv2.addWeighted(box, 0.5, np.full_like(box, (170, 130, 10)), 0.5, 0)
+        cv2.copyTo(half, mask[y:y + tall, x:x + wide], box)
+    for points, width in lines:
+        cv2.polylines(image, [points], False, (250, 220, 40), width, cv2.LINE_AA, 4)
+
+
+def with_line(image, gates, edges, position, attitude):
+    """Yields the gates, given farthest first, and draws the line between them by distance."""
+    far = np.inf
+    for gate in gates:
+        if edges:
+            near = np.linalg.norm(gate.center - position)
+            _draw_line(image, edges, position, attitude, near, far)
+            far = near
+        yield gate
+    if edges:
+        _draw_line(image, edges, position, attitude, -1.0, far)
 
 
 def dark_world(rng):
-    """A nearly black image with outlined dark blocks, sometimes a tiled floor and a ribbon."""
+    """A nearly black image with outlined dark blocks, sometimes a tiled floor."""
     image = np.full((HEIGHT, WIDTH, 3), rng.integers(0, 12), np.uint8)
     middle = rng.uniform((0.2 * WIDTH, 0.2 * HEIGHT), (0.8 * WIDTH, 0.8 * HEIGHT))
 
@@ -258,8 +308,6 @@ def dark_world(rng):
         for _ in range(rng.integers(0, 3)):
             panel = center + (front - center) * rng.uniform(0.2, 0.8, 2)
             fill(panel, shade, line * 2 // 3)
-    if rng.random() < 0.4:
-        _ribbon(rng, image, middle)
     return image
 
 
@@ -279,8 +327,20 @@ def scene(seed, test=False, look=None):
         image = background(rng, style)
         _clutter(rng, image)
 
+    gates = _gates(rng, yaw)
+    edges = None
+    if red and gates and rng.random() < 0.8:
+        first = gates[-1]
+        start = np.array([0.0, 0.0, 0.6])
+        if rng.random() < 0.7:  # a random place before the nearest gate
+            along = np.array([np.cos(first.yaw), np.sin(first.yaw), 0.0])
+            across = np.array([-np.sin(first.yaw), np.cos(first.yaw), 0.0])
+            start = (first.center - rng.uniform(1.5, 10) * along + rng.uniform(-2, 2) * across
+                     + (0, 0, rng.uniform(0, 1.2)))
+        edges = track_line(start, gates[::-1])
+
     drawn = []
-    for gate in _gates(rng, yaw):
+    for gate in with_line(image, gates, edges, _ORIGIN, attitude):
         outlines = bar_outlines(gate, _ORIGIN, attitude)
         if red:
             red_gate(image, gate, _ORIGIN, attitude, rng)
@@ -305,8 +365,4 @@ def scene(seed, test=False, look=None):
         ])
         center = project(gate.center[None], _ORIGIN, attitude)[0][0]
         labels.append(Label(corners, visible, center, gate.center, gate.yaw))
-    if red and labels and rng.random() < 0.4:
-        # In front of the gates, towards the nearest one, but never over a labelled corner.
-        _ribbon(rng, image, labels[-1].center,
-                [c for g in labels for c, seen in zip(g.corners, g.visible) if seen])
     return Scene(camera_effects(rng, image), attitude, tuple(labels), style)

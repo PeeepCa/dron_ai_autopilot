@@ -300,8 +300,113 @@ def test_marks_never_leave_the_bars():
         assert np.abs(scenes._marks(np.random.default_rng(seed))).max() <= OUTER / 2, seed
 
 
-def test_a_ribbon_leaves_the_rest_of_the_image_as_it_was():
-    image = np.full((HEIGHT, WIDTH, 3), 100, np.uint8)
-    scenes._ribbon(np.random.default_rng(0), image, np.array([300.0, 100.0]))
-    changed = (image != 100).any(axis=2).mean()
-    assert 0 < changed < 0.5
+@pytest.fixture(scope="module")
+def lined():
+    """Red scenes without the camera's random effects, so that colours are exact."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(scenes, "camera_effects", lambda rng, image: image)
+        return [scene(seed, test=True, look="red") for seed in range(500)]
+
+
+def cyan(image):
+    b, g, r = np.moveaxis(image.astype(int), -1, 0)
+    return (b - r > 40) & (g - r > 30)
+
+
+def tinted(image):
+    """Red or orange seen through the band; bare bars have hardly any blue."""
+    b, g, r = np.moveaxis(image.astype(int), -1, 0)
+    return (b >= 60) & (r >= 60) & (r < 200) & (2 * b > r) & (10 * g > 6 * b) & (b - g < 40) & (
+        abs(r - g) > 8)
+
+
+def bars(label, attitude):
+    mask = np.zeros((HEIGHT, WIDTH), np.uint8)
+    for polygon in bar_outlines(Gate(label.offset, label.yaw), ORIGIN, attitude):
+        cv2.fillConvexPoly(mask, np.round(polygon).astype(np.int32), 255)
+    return mask > 0
+
+
+def band_seen(s, label, start, end, over_bars=False):
+    """Whether the band is seen from `start` to `end` m past the gate, 0.6 m below its centre.
+
+    None if that cannot be told: too far, out of the image, too thin, or behind bars.
+    With `over_bars` the band lies in front of all bars, so it also counts where they show
+    through it.
+    """
+    if np.linalg.norm(label.offset) > 15 or abs(label.offset[2] + 0.6) < 0.4:
+        return None
+    along = np.array([np.cos(label.yaw), np.sin(label.yaw), 0.0])
+    across = np.array([-np.sin(label.yaw), np.cos(label.yaw), 0.0])
+    corners = np.array([label.offset + (0, 0, 0.6) + a * along + b * across
+                        for a, b in ((start, -0.4), (start, 0.4), (end, 0.4), (end, -0.4))])
+    pixels, depth = project(corners, ORIGIN, s.attitude)
+    if (depth < 0.5).any() or (pixels < 0).any() or (pixels >= (WIDTH, HEIGHT)).any():
+        return None
+    mask = np.zeros((HEIGHT, WIDTH), np.uint8)
+    cv2.fillConvexPoly(mask, np.round(pixels).astype(np.int32), 255)
+    patch = mask > 0
+    if patch.sum() < 40:
+        return None
+    band = cyan(s.image)
+    if over_bars:
+        band |= tinted(s.image)
+    elif any((patch & bars(g, s.attitude)).any() for g in s.labels):
+        return None
+    return bool(band[patch].mean() > 0.7)
+
+
+def openings(s):
+    """Per gate that can be judged: whether the band reaches its opening from either side."""
+    flags = []
+    for g in s.labels:
+        sides = (band_seen(s, g, -0.6, 0.0), band_seen(s, g, 0.0, 0.6))
+        if True in sides or None not in sides:
+            flags.append(True in sides)
+    return flags
+
+
+def test_red_scenes_draw_the_line_through_their_openings_except_in_a_fifth(lined):
+    seen = [flags for flags in map(openings, lined) if flags]
+    assert len(seen) > 60
+    # A scene has the line through all its gates or none.
+    assert np.mean([all(f) or not any(f) for f in seen]) > 0.95
+    assert 0.08 < np.mean([not any(f) for f in seen]) < 0.33
+
+
+def test_red_scenes_without_the_line_have_no_other_band(lined):
+    bare = [s for s in lined if (flags := openings(s)) and not any(flags)]
+    assert len(bare) > 5
+    assert max(cyan(s.image).mean() for s in bare) < 0.001
+
+
+def test_the_line_often_starts_before_the_nearest_gate(lined):
+    seen = []
+    for s in lined:
+        flags = openings(s)
+        if flags and all(flags):
+            nearest = min(s.labels, key=lambda g: np.linalg.norm(g.offset))
+            before = band_seen(s, nearest, -1.2, -0.7, over_bars=True)
+            if before is not None:
+                seen.append(before)
+    assert len(seen) > 30
+    assert np.mean(seen) > 0.35
+
+
+def test_the_line_also_lies_over_gates_and_their_labels_stay(lined):
+    covered, flags = 0, []
+    for s in lined:
+        through = tinted(s.image)
+        for i, label in enumerate(s.labels):
+            if (through & bars(label, s.attitude)).sum() > 50:
+                covered += 1
+                nearer = [bars(x, s.attitude).astype(np.uint8) for x in s.labels
+                          if np.linalg.norm(x.offset) < np.linalg.norm(label.offset)]
+                hidden = sum(nearer, np.zeros((HEIGHT, WIDTH), np.uint8))
+                hidden = cv2.dilate(hidden, np.ones((9, 9)))
+                for (u, v), visible in zip(label.corners, label.visible):
+                    if 5 < u < WIDTH - 5 and 5 < v < HEIGHT - 5 and not hidden[int(v), int(u)]:
+                        flags.append(visible)
+    assert covered >= 3
+    # Not exactly all: a gate reaching behind the camera has no label but can still hide.
+    assert np.mean(flags) > 0.98

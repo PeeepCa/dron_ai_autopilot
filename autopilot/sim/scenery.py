@@ -6,7 +6,7 @@ from scipy.spatial.transform import Rotation
 
 from autopilot.camera import F, HEIGHT, WIDTH, bar_outlines, ned_offsets, project
 from autopilot.vision.scenes import (COLORS, TEST_STYLES, background, camera_effects, dark_world,
-                                     red_gate)
+                                     red_gate, track_line, with_line)
 
 _SHADES = (1.0, 0.8, 0.9, 0.7)
 # How often the background pattern repeats around the drone and from zenith to nadir.
@@ -40,7 +40,8 @@ class Scenery:
     """Background and gate colour fixed by the seed; exposure in s.
 
     A place replaces the background, and what is nearer in it hides the gates.
-    The look "red", not for places, has red gates with marks before a dark world.
+    The look "red", not for places, has red gates with marks before a dark world,
+    and a track line from where the first call with gates is made through those gates.
     """
 
     def __init__(self, seed, exposure=0.0, place=None, look=None):
@@ -51,6 +52,7 @@ class Scenery:
         self._exposure = exposure
         self._place = place
         self._last = None
+        self._line = None
         # A stream of its own: default_rng(seed) is the one that lays out the course.
         self._rng = np.random.default_rng([seed, 3])
         self._pattern = background(self._rng, TEST_STYLES[self._rng.integers(len(TEST_STYLES))])
@@ -72,7 +74,11 @@ class Scenery:
             rows = (np.arcsin(np.clip(down, -1, 1)) / np.pi + 0.5) * (_DOWN * HEIGHT)
             image = cv2.remap(self._pattern, columns, rows, cv2.INTER_LINEAR,
                               borderMode=cv2.BORDER_WRAP)
-        for gate in sorted(gates, key=lambda g: -np.linalg.norm(g.center - position)):
+        if self._red and self._line is None and gates:
+            self._line = track_line(position + np.array([0.0, 0.0, 0.6]), gates)
+        farthest_first = sorted(gates, key=lambda g: -np.linalg.norm(g.center - position))
+        for gate in with_line(image, farthest_first, self._line if gates else None, position,
+                              attitude):
             if self._red:
                 # The gate's own numbers, so that its marks are the same in every image.
                 own = int.from_bytes(np.append(gate.center, gate.yaw).tobytes(), "little")
