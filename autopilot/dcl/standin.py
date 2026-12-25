@@ -9,9 +9,12 @@ flies one race of our simulator.
 import argparse
 import json
 import math
+import multiprocessing
+import os
 import socket
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 
 import cv2
@@ -86,6 +89,22 @@ def _receive(telemetry, heartbeats, commands):
     return command
 
 
+def _start_drawing(seed, look, course):
+    """Make the drawing process ready, with the seed's Scenery."""
+    global _scenery
+    parent = multiprocessing.parent_process()
+    # A killed stand-in cannot end this process, which would then wait for ever.
+    threading.Thread(target=lambda: (parent.join(), os._exit(1)), daemon=True).start()
+    cv2.setNumThreads(1)
+    _scenery = Scenery(seed, EXPOSURE, look=look)
+    # The first image is slow; another Scenery, so that the race's stays untouched.
+    Scenery(seed, EXPOSURE, look=look).draw(course.gates, course.start, (1.0, 0.0, 0.0, 0.0))
+
+
+def _draw(*view):
+    return cv2.imencode(".jpg", _scenery.draw(*view))[1].tobytes()
+
+
 def run(seconds, seed, host, mavlink_port, vision_port):
     """Serve one flight and return the summary."""
     course = random_course(seed)
@@ -128,20 +147,19 @@ def race(seed, host, mavlink_port, vision_port, track=None, look=None, attitude=
     course = tracks.track(track, seed)[1] if track else random_course(seed)
     link = _link(seed, course)
     sensors = Sensors(seed)
-    scenery = Scenery(seed, EXPOSURE, look=look)
     tracker = Tracker(course)
     telemetry = _Udp((host, mavlink_port))
     vision = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-
-    def draw(*view):
-        return cv2.imencode(".jpg", scenery.draw(*view))[1].tobytes()
 
     command = reason = frame_time = None
     commands, heartbeats = [], []
     frames = steps = 0
     late = 0.0
     obs = link.observe()
-    with ThreadPoolExecutor(1) as pool:  # drawing must not hold up the physics
+    # A process, not a thread: drawing must not hold up the physics.
+    with ProcessPoolExecutor(1, multiprocessing.get_context("spawn"),
+                             _start_drawing, (seed, look, course)) as pool:
+        pool.submit(os.getpid).result()  # ready before the clock starts
         start = time.perf_counter()
         while not reason:
             wait = start + (steps + 1) * DT - time.perf_counter()
@@ -162,7 +180,7 @@ def race(seed, host, mavlink_port, vision_port, track=None, look=None, attitude=
             image = None
             if steps % FRAME_STEPS == 0:
                 gates = () if sensors.gates_hidden(obs.time) else course.gates
-                image = pool.submit(draw, gates, obs.exact.position, obs.attitude)
+                image = pool.submit(_draw, gates, obs.exact.position, obs.attitude)
             sensed = sensors.observe(replace(true, time=steps * DT), image)
             if not attitude:
                 sensed = replace(sensed, attitude=None)

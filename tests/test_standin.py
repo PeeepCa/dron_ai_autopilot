@@ -14,9 +14,13 @@ import pytest
 os.environ["MAVLINK20"] = "1"
 from pymavlink import mavutil
 
+from autopilot import tracks
 from autopilot.controller import Controller
 from autopilot.course import Course, Gate
 from autopilot.dcl.vision import Reassembler
+from autopilot.race import EXPOSURE
+from autopilot.sim.rotorpy_link import MAX_THRUST_TO_WEIGHT
+from autopilot.sim.scenery import Scenery
 from autopilot.types import ExactState, Observation
 
 SECONDS = 5
@@ -357,6 +361,47 @@ def crashed():
     return fly_race(
         ["--track", "qualifier1", "--look", "red"], lambda state: (0.0, (0.0, 0.0, 0.0))
     )
+
+
+def hover(state):
+    """Hold the height for 6 s of flight, then drop, which ends the race."""
+    thrust = 1 / MAX_THRUST_TO_WEIGHT
+    if state is not None:
+        thrust = thrust + 0.08 * state[10] if state[0] < 6.0 else 0.0
+    return min(max(thrust, 0.0), 1.0), (0.0, 0.0, 0.0)
+
+
+def test_red_track_race_is_in_real_time():
+    """Gates and line in view, whose images take longest to draw."""
+    summary = fly_race(["--track", "qualifier1", "--look", "red"], hover)["summary"]
+    assert summary["time"] > 6.0
+    assert summary["late_ms"] < 100
+
+
+def test_killed_standin_leaves_no_process():
+    """Whatever it started holds its output pipe open as long as it lives."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.settimeout(20)
+        port = str(listener.getsockname()[1])
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "autopilot.dcl.standin", "--race",
+             "--mavlink-port", port, "--vision-port", str(free_port())],
+            cwd=Path(__file__).parents[1], stdout=subprocess.PIPE,
+        )
+        try:
+            listener.recv(2048)  # the race is being served
+        finally:
+            proc.kill()
+        proc.communicate(timeout=10)
+
+
+def test_race_images_are_the_scenerys(crashed):
+    layout, course = tracks.track("qualifier1", RACE_SEED)
+    scenery = Scenery(RACE_SEED, EXPOSURE, look="red")
+    for frame in crashed["frames"][:3]:  # standing still: the same view each time
+        image = scenery.draw(course.gates, course.start, np.array([1.0, 0.0, 0.0, 0.0]))
+        assert frame.jpeg == cv2.imencode(".jpg", image)[1].tobytes()
 
 
 def still_values(race, name, *fields):

@@ -188,3 +188,15 @@ def test_one_race_with_a_lost_image_or_a_wrong_rate_fails(monkeypatch, capsys, c
 
     got, _, _ = command_line(monkeypatch, capsys, ["--seeds", "3"], result)
     assert got == code
+
+
+@pytest.mark.parametrize("late, code", [(100.0, 0), (101.0, 1)])
+def test_a_race_more_than_100_ms_late_fails_and_says_so(monkeypatch, capsys, late, code):
+    def result(seed):
+        return summary(late_ms=late) if seed == 1 else summary()
+
+    got, out, _ = command_line(monkeypatch, capsys, ["--seeds", "3"], result)
+    assert got == code
+    said = [line for line in out.splitlines() if "not real time" in line]
+    assert len(said) == code
+    assert all("seed 1:" in line for line in said)
