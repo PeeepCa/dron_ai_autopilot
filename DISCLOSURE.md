@@ -52,6 +52,7 @@ The gate detector is trained on images made by our own code and on real racing i
 - "Race Against the Machine: A Fully-annotated, Open-design Dataset of Autonomous and Piloted High-speed Flight" by TII Racing, [github.com/tii-racing/drone-racing-dataset](https://github.com/tii-racing/drone-racing-dataset), licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 - We changed the images for training: lens distortion removed, resized, recoloured and mirrored.
 - No image of the dataset is in this repository.
+- The present detector was trained again on 2026-12-24. A quarter of our generated scenes show red gates in a dark world, drawn by our own code. A third of each training batch is from the dataset.
 
 ## Scanned places
 

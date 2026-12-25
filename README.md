@@ -9,7 +9,7 @@ An autopilot for a racing drone. The goal is the AI Grand Prix drone race. The s
 
 Please read these first.
 
-- The autopilot flies through gates only in our simulator. There the normal race gets the **exact position** of the drone and the **map of the gates**. The vision race gets neither (see [Flying by vision](#flying-by-vision)).
+- The autopilot flies through gates only in our simulator. There the normal race gets the **exact position** of the drone and the **map of the gates**. The vision race gets no position, and only a rough layout on the [competition tracks](#competition-tracks) (see [Flying by vision](#flying-by-vision)).
 - With the stand-in it gets no position. It **only holds the drone level**. The stand-in check tests the connection, timing and message format, not flying.
 - **Flying by vision works in our simulator only.** Its sensor errors are our own assumptions. It is **not proven** with real cameras, real motion blur, a rolling shutter or the official simulator. The normal top speed is 4 m/s; up to 8 m/s is an option (see [Fast flight and GPU](#fast-flight-and-gpu)). There is no learned controller.
 - ArduPilot and Betaflight fly only as programs on the PC, against our physics (see [Flight controllers](#flight-controllers)). No real board has been used.
@@ -91,7 +91,7 @@ The vision race adds these errors. The official documents give no figures, so **
 - Accelerometer: constant error up to 0.2 m/s² per axis, noise 0.3 m/s². 1% of samples are corrupt (not a number, or anywhere within 150 m/s²).
 - Gyro: constant error up to 0.01 rad/s per axis, noise 0.02 rad/s.
 - Attitude: constant tilt and heading error up to 0.5 degrees per axis.
-- Pictures arrive 67 ms late. They have patterned backgrounds (in [real places](#real-places), the scan), random gate colours, blur, noise, changing brightness and JPEG compression.
+- Pictures arrive 67 ms late. They have patterned backgrounds (in [real places](#real-places), the scan; with `--look red`, a dark world with red gates), random gate colours, blur, noise, changing brightness and JPEG compression.
 - For 1 s, starting 3 to 20 s into the race, no gate is visible.
 
 Pictures that are steeply rolled (more than about 34 degrees) are turned upright before the detector sees them.
@@ -120,7 +120,7 @@ Details: [specs/fly-by-vision.md](specs/fly-by-vision.md).
 - `--gpu` runs the detector with CUDA. It needs `--vision`, the extra `gpu` and Python 3.11 or newer, on Linux. If CUDA cannot be used, the program stops with an error. It was tried only on the Jetson.
 - Both options work with `autopilot.race` and `autopilot.fc.race`. The video has `--speed` only.
 
-**Measured on a 4-core Linux PC** with `uv run python -m autopilot.race --vision --speed 8 --seeds 100`, and again with `--start 5000`: **100 and 98 of 100** races finished, in 17.3 s and 17.1 s on average. Before this batch it was 95 and 97.
+**Measured on a 4-core Linux PC** with `uv run python -m autopilot.race --vision --speed 8 --seeds 100`, and again with `--start 5000`: **100 and 98 of 100** races finished, in 17.3 s and 17.1 s on average. Before the pilot and detector changes of 2026-12-25 it was 95 and 97.
 
 Through the flight controllers at 6 m/s (seeds 0 to 9, `autopilot.fc.race --vision --speed 6`): **ArduPilot 10 of 10, Betaflight 10 of 10**. These race times include a wait on the start stand, so they are not comparable with the times above.
 
@@ -189,7 +189,7 @@ uv run --python 3.12 --extra places python -m autopilot.race --vision --speed 6 
 uv run --python 3.12 --extra places python -m autopilot.video --vision --speed 6 --place train --seed 0 --out place.mp4
 ```
 
-**Measured on a Jetson AGX Orin** (50 W mode), 7 gates, 6 m/s, seeds 0 to 9:
+**Measured on a Jetson AGX Orin** (50 W mode), 7 gates, 6 m/s, seeds 0 to 9, with the pilot and detector of 2026-12-24. The newer ones have not been flown there:
 
 | Place | Finished | Drawing, per picture |
 |---|---|---|
@@ -205,7 +205,7 @@ In both failed races the drone nearly stopped, saw the next gate only in part or
 - Our gates are drawn in. There are no real gates in the scans.
 - There are only three scans, and they are known public ones. Nothing is known about other places. Their size in metres is our assumption.
 - The flights are simulated.
-- The detector was not trained on such places. It sees false gates in playroom.
+- The detector was not trained on such places. The detector of 2026-12-24 saw false gates in playroom.
 
 Details: [specs/real-places.md](specs/real-places.md).
 
