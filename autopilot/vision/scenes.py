@@ -268,7 +268,7 @@ def scene(seed, test=False, look=None):
     if look not in (None, "red"):
         raise ValueError(f"unknown look: {look}")
     rng = np.random.default_rng([seed, int(test)])
-    red = look == "red" or (not test and rng.random() < 1 / 3)
+    red = look == "red" or (not test and rng.random() < 1 / 4)
     styles = TEST_STYLES if test else TRAIN_STYLES
     style = "red" if red else styles[rng.integers(len(styles))]
     yaw, pitch, roll = rng.uniform((-np.pi, -0.6, -0.6), (np.pi, 0.4, 0.6))
