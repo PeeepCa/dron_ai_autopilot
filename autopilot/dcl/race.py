@@ -1,6 +1,6 @@
 """Races through the simulator interface, against the stand-in in real time:
-`python -m autopilot.dcl.race --seeds N [--start N] [--speed V] [--track NAME] [--look red]
-[--no-attitude] [--gpu]`.
+`python -m autopilot.dcl.race --seeds N [--start N] [--line] [--speed V] [--track NAME]
+[--look red] [--no-attitude] [--gpu]`.
 """
 
 import os
@@ -23,13 +23,13 @@ from autopilot.pilot import VisionPilot
 from autopilot.vision.detector import Detector
 
 
-def fly(seed, speed=4.0, track=None, look=None, attitude=True, gpu=False):
+def fly(seed, speed=4.0, track=None, look=None, attitude=True, gpu=False, line=False):
     """One race; return the stand-in's summary with "frames_received"."""
     layout, course = tracks.track(track, seed) if track else (None, random_course(seed))
     detector = Detector(gpu=gpu)
     detector.raw(np.zeros((HEIGHT, WIDTH, 3), np.uint8))  # the first run is slow
     pilot = VisionPilot(detector, speed=speed, layout=layout, start_yaw=course.start_yaw,
-                        background=True)
+                        background=True, line=line)
     client = Client(pilot)  # bound before the child sends
     command = [sys.executable, "-m", "autopilot.dcl.standin", "--race", "--seed", str(seed)]
     command += ["--track", track] if track else []
@@ -60,7 +60,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seeds", type=int, required=True, help="fly N seeds, one at a time")
     parser.add_argument("--start", type=int, default=0, help="the first seed")
-    parser.add_argument("--speed", type=float, default=4.0, help="top speed in m/s")
+    parser.add_argument("--line", action="store_true", help="fly the racing line")
+    parser.add_argument("--speed", type=float, default=4.0,
+                        help="top speed in m/s, 2 to 8 (12 with --line)")
     parser.add_argument("--track", choices=sorted(tracks.TRACKS), help="race on a competition track")
     parser.add_argument("--look", choices=("red",), help="red gates before a dark world")
     parser.add_argument("--no-attitude", action="store_true", help="fly without ATTITUDE messages")
@@ -68,11 +70,16 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.seeds < 1:
         parser.error("--seeds must be at least 1")
+    if args.start < 0:
+        parser.error("--start must be at least 0")
+    top = 12 if args.line else 8
+    if not 2 <= args.speed <= top:
+        parser.error(f"--speed must be from 2 to {top}")
 
     times, failed = [], False
     for seed in range(args.start, args.start + args.seeds):
         result = fly(seed, speed=args.speed, track=args.track, look=args.look,
-                     attitude=not args.no_attitude, gpu=args.gpu)
+                     attitude=not args.no_attitude, gpu=args.gpu, line=args.line)
         lost = result["frames_sent"] - result["frames_received"]
         rate = result["command_rate_hz"]
         late = result["late_ms"]
