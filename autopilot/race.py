@@ -1,4 +1,4 @@
-"""Races by seed: `python -m autopilot.race [--vision [--speed V] [--gpu] [--place NAME | --track NAME --look red]] [--start N] --seeds N`."""
+"""Races by seed: `python -m autopilot.race [--vision [--speed V] [--gpu] [--no-attitude] [--place NAME | --track NAME --look red]] [--start N] --seeds N`."""
 
 import argparse
 import multiprocessing
@@ -7,8 +7,9 @@ import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
+from itertools import count
 
 import cv2
 import numpy as np
@@ -18,7 +19,7 @@ from autopilot.controller import CRUISE, Controller
 from autopilot.course import Tracker, random_course
 from autopilot.pilot import VisionPilot
 from autopilot.sim.place import Place
-from autopilot.sim.rotorpy_link import RotorpyLink
+from autopilot.sim.rotorpy_link import DT, RotorpyLink
 from autopilot.sim.scenery import Scenery
 from autopilot.sim.sensors import Sensors
 from autopilot.vision.detector import Detector
@@ -26,6 +27,7 @@ from autopilot.vision.detector import Detector
 TIME_LIMIT = 480.0  # s of simulation
 VISION_TIME_LIMIT = 120.0
 EXPOSURE = 0.01  # s, at a chosen speed
+STILL_STEPS = 120  # 1 s of standing before a race without attitude
 
 
 @dataclass(frozen=True)
@@ -81,8 +83,11 @@ def fly(seed, controller=None, on_step=None):
 
 
 def fly_by_vision(seed, detector=None, on_step=None, speed=None, place=None, track=None,
-                  look=None):
+                  look=None, attitude=True):
     """One race by images and motion samples; exact state only feeds the simulator and score.
+
+    Without `attitude` the drone first stands still and the pilot gets none; the result's time
+    is that of the flight.
 
     `on_step(obs, tracker, pilot, image)` sees the start and every physics step.
     """
@@ -96,22 +101,28 @@ def fly_by_vision(seed, detector=None, on_step=None, speed=None, place=None, tra
     scenery = Scenery(seed, 0.0 if speed is None else EXPOSURE, place, look)
     tracker = Tracker(course)
     pilot = VisionPilot(detector, speed=CRUISE if speed is None else speed,
-                        layout=layout)
+                        layout=layout, start_yaw=course.start_yaw)
     obs = link.observe()
     reason = frame_time = None
     worst, image_times = 0.0, []
-    while True:
+    wait = 0 if attitude else STILL_STEPS
+    for tick in count():
         image = None
-        if link.steps % 4 == 0:
+        if tick % 4 == 0:
             gates = () if sensors.gates_hidden(obs.time) else course.gates
             image = scenery.draw(gates, obs.exact.position, obs.attitude)
         sensed = sensors.observe(obs, image)
+        if not attitude:
+            sensed = replace(sensed, attitude=None)
         pilot.sense(sensed)
         estimate = pilot.estimator.now()[0] + course.start
         error = float(np.linalg.norm(estimate - obs.exact.position))
         worst = max(worst, error)
         if on_step:
             on_step(obs, tracker, pilot, image)
+        if tick < wait:  # time runs, physics does not
+            obs = replace(obs, time=(tick + 1) * DT)
+            continue
         if link.steps % 2 == 0:
             before_step = time.perf_counter()
             command = pilot.step(sensed)
@@ -122,14 +133,16 @@ def fly_by_vision(seed, detector=None, on_step=None, speed=None, place=None, tra
             break
         before = obs.exact.position
         obs = link.step(command)
+        obs = replace(obs, time=obs.time + wait * DT)
         event = tracker.update(before, obs.exact.position)
-        reason = _end(event, tracker, obs.time, VISION_TIME_LIMIT)
-    return VisionResult(seed, reason, tracker.next_gate, obs.time,
+        reason = _end(event, tracker, obs.time - wait * DT, VISION_TIME_LIMIT)
+    return VisionResult(seed, reason, tracker.next_gate, obs.time - wait * DT,
                         worst, error, 1000 * float(np.median(image_times)))
 
 
-def _fly_on_gpu(seed, speed, track, look):
-    return fly_by_vision(seed, detector=Detector(gpu=True), speed=speed, track=track, look=look)
+def _fly_on_gpu(seed, speed, track, look, attitude):
+    return fly_by_vision(seed, detector=Detector(gpu=True), speed=speed, track=track, look=look,
+                         attitude=attitude)
 
 
 def main(argv=None):
@@ -142,6 +155,8 @@ def main(argv=None):
     parser.add_argument("--place", metavar="NAME", help="race in the 3D scan of a real place")
     parser.add_argument("--track", choices=sorted(tracks.TRACKS), help="race on a competition track")
     parser.add_argument("--look", choices=("red",), help="red gates before a dark world")
+    parser.add_argument("--no-attitude", action="store_true",
+                        help="stand still for 1 s, then fly without the attitude")
     args = parser.parse_args(argv)
     if args.seeds < 1:
         parser.error("--seeds must be at least 1")
@@ -156,6 +171,10 @@ def main(argv=None):
             parser.error(f"{option} needs --vision")
         if value and args.place is not None:
             parser.error(f"{option} cannot be used with --place")
+    if args.no_attitude and not args.vision:
+        parser.error("--no-attitude needs --vision")
+    if args.no_attitude and args.place is not None:
+        parser.error("--no-attitude cannot be used with --place")
     place = None
     if args.place is not None:
         if not args.vision:
@@ -173,7 +192,7 @@ def main(argv=None):
     race = fly
     if args.vision:
         race = partial(_fly_on_gpu if args.gpu else fly_by_vision, speed=args.speed,
-                       track=args.track, look=args.look)
+                       track=args.track, look=args.look, attitude=not args.no_attitude)
     if place:
         # The scan is on the graphics chip: the seeds are flown here, one after another.
         race = partial(fly_by_vision, detector=Detector(gpu=True) if args.gpu else None,

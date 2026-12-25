@@ -87,6 +87,7 @@ class Estimator:
         self._start_yaw = start_yaw
         self._drone = DRONE  # numbers in the state before the gates
         self._still = None  # sum of the specific force while standing
+        self._rates, self._count = 0.0, 0  # sum and number of rates while standing
         self._time = self._gyro = None  # of the last sample without attitude
 
     def _gate(self, index):
@@ -154,6 +155,8 @@ class Estimator:
                 self._still = None
             else:
                 self._still = self._still + accel
+                self._rates, self._count = self._rates + gyro, self._count + 1
+                self._x[GBIAS] = self._rates / self._count
         if self._still is None:
             turn = (self._gyro - self._x[GBIAS]) * (time - self._time)
             rotation = Rotation.from_quat(np.roll(self._attitude, -1)) * Rotation.from_rotvec(turn)
@@ -319,6 +322,8 @@ class Estimator:
         if self.layout:
             return
         seen_at = self._x[POSITION] + offset
+        if self._drone > DRONE:  # the tilt found earlier in this image
+            seen_at = seen_at - np.cross(np.eye(3), offset) @ self._x[THETA]
         gaps = [
             np.linalg.norm(seen_at - self._x[self._gate(i)]) for i in range(len(self.gates))
         ]
@@ -358,9 +363,10 @@ class Estimator:
         J = np.eye(len(self._x))
         J[where] = 0
         J[where, POSITION] = np.eye(3)
+        self._x[where] = self._x[POSITION] + offset
         if self._drone > DRONE:
             J[where, THETA] = -np.cross(np.eye(3), offset)
-        self._x[where] = self._x[POSITION] + offset
+            self._x[where] += J[where, THETA] @ self._x[THETA]
         self._P = J @ self._P @ J.T
         self._P[where, where] += R
 
