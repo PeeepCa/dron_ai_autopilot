@@ -121,7 +121,7 @@ Details: [specs/fly-by-vision.md](specs/fly-by-vision.md).
 
 ## Fast flight and GPU
 
-- `--speed V` sets the top speed, from 2 to 8 m/s (to 12 m/s with `--line`). It needs `--vision`, except in `autopilot.dcl.race`, which always flies by vision and does not check the range. The drone may tilt more at higher speeds (up to 55 degrees at 8 m/s). Pictures are also blurred by the drone's own turning, for an exposure time of 10 ms (**our assumption**). Without `--speed`, the speed is 4 m/s and this blur is off; in `autopilot.dcl.race` it is always on.
+- `--speed V` sets the top speed, from 2 to 8 m/s (to 12 m/s with `--line`). It needs `--vision`, except in `autopilot.dcl.race`, which always flies by vision. The drone may tilt more at higher speeds (up to 55 degrees at 8 m/s, 62 with `--line`). Pictures are also blurred by the drone's own turning, for an exposure time of 10 ms (**our assumption**). Without `--speed`, the speed is 4 m/s and this blur is off; in `autopilot.dcl.race` it is always on.
 - `--gpu` runs the detector with CUDA. It needs `--vision`, except in `autopilot.dcl.race`. It needs the extra `gpu` and Python 3.11 or newer, on Linux. If CUDA cannot be used, the program stops with an error. It was tried only on the Jetson.
 - Both options work with `autopilot.race`, `autopilot.fc.race` and `autopilot.dcl.race`. The video has `--speed` only.
 
@@ -209,7 +209,7 @@ Without attitude messages (`autopilot.race --vision --line --no-attitude`): `qua
 
 **Not proven:**
 
-- Real drones. The path uses the drag and lift of our simulated drone.
+- Real drones. To follow the path, the pilot uses the drag and lift of our simulated drone.
 - That the official rules allow the way to California's sixth gate: the drone may fly back through the opening of the gate it has just passed.
 - Flight through a flight controller. **It does not work yet:** in a trial at 8 m/s on random courses, ArduPilot finished 0 of 5, crashing before the first gate, and Betaflight 2 of 5. `autopilot.fc.race` therefore has no `--line`.
 
@@ -253,7 +253,7 @@ uv run python -m autopilot.dcl.race --no-attitude --track california --look red 
 - Its thrust at hover and how it reacts to body rates.
 - That round 2 of 2026 sent no attitude. The specification lists the message; only two teams wrote that it was missing.
 - That the drone stands still before the start and that its heading there is known. Both are our assumptions.
-- More on the Jetson: only five random courses at 6 m/s with attitude messages were flown there. 8 m/s, the tracks and `--no-attitude` were not.
+- More on the Jetson: only five random courses at 6 m/s and the five races with `--line` were flown there, all with attitude messages. `california` and `--no-attitude` were not.
 
 Details: [specs/official-interface.md](specs/official-interface.md).
 
