@@ -236,9 +236,9 @@ def fly(course, controller, seconds, link=None, before_step=None):
         yield obs, command, tracker
 
 
-def one_race(name, seed):
+def one_race(name, seed, speed=10.0):
     course = random_course(seed) if name == "random" else tracks.track(name, seed)[1]
-    controller = line.LineController(course, speed=10.0)
+    controller = line.LineController(course, speed=speed)
     try:
         for obs, _, tracker in fly(course, controller, 60.0, link=race._link(seed, course)):
             if tracker.finished:
@@ -249,6 +249,10 @@ def one_race(name, seed):
 
 
 RACE_SEEDS = range(1000, 1008)
+# Hit a gate before the controller allowed for the lift of fast flight, looked past the next gate
+# and kept turns about down from disturbing the tilt.
+FAST_RACES = (("random", 1000), ("random", 1011), ("qualifier1", 1004), ("qualifier1", 1006),
+              ("california", 1003), ("california", 1006))
 
 
 @pytest.fixture(scope="module")
@@ -260,17 +264,31 @@ def races():
             patch.setenv(variable, "1")
         with ProcessPoolExecutor(min(4, os.cpu_count()),
                                  multiprocessing.get_context("spawn")) as pool:
-            return list(pool.map(one_race, names, seeds))
+            slow = pool.map(one_race, names, seeds)
+            return list(slow), list(pool.map(one_race, *zip(*FAST_RACES), [12.0] * len(FAST_RACES)))
 
 
 @pytest.mark.parametrize("name, average", [
     ("random", 14.5), ("qualifier1", 19.5), ("california", 20.0)])
 def test_races_at_10_m_per_s_all_finish_and_are_quick(races, name, average):
-    results = [r for r in races if r[0] == name]
+    results = [r for r in races[0] if r[0] == name]
     assert len(results) == len(RACE_SEEDS)
     assert not [r for r in results if r[2] != "finished"]
     mean = np.mean([r[3] for r in results])
     assert mean <= average, f"{mean:.1f} s"
+
+
+def test_known_hard_races_finish_at_12_m_per_s(races):
+    assert not [r for r in races[1] if r[2] != "finished"]
+
+
+def test_a_turn_about_down_does_not_disturb_the_tilt():
+    controller = line.LineController(Course(np.zeros(3), 0.0, (gate(10, 0),)))
+    down = np.array([0.3, 0.1, 1.0]) / np.linalg.norm([0.3, 0.1, 1.0])  # from level
+    ahead, turned = (np.array(controller._rates(np.eye(3), down, heading))
+                     for heading in (0.0, np.radians(150)))
+    np.testing.assert_allclose(turned[:2], ahead[:2], atol=1e-6)
+    assert turned[2] > 1
 
 
 def row(*places):

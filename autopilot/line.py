@@ -9,7 +9,7 @@ from autopilot.controller import HOVER_THRUST, MAX_RATE, Controller, G
 from autopilot.course import OPENING
 from autopilot.types import Command
 
-DROP, DOWN, UP = 0.4, 5.0, 12.0
+DROP, DOWN, UP = 0.4, 4.0, 12.0
 INNER, OUTER, NEAR = 0.4, 1.95, 0.45
 MIN_SPEED, BLIND_SPEED = 2.0, 7.0
 ANGLES = np.radians([-40, -20, 0, 20, 40])
@@ -22,11 +22,12 @@ LONGER = np.array([1.0, 1.1, 1.2, 1.4, 1.8])
 S = np.linspace(0, 1, 401)
 # LineController. Speeds in m/s and the position and velocity gains at them.
 GAIN_SPEEDS, KP, KV = (10.0, 12.0), (12.0, 16.0), (7.0, 8.0)
-KI, MAX_BIAS = 3.0, 3.0  # 1/s^3, m/s^2
+KI, MAX_BIAS = 8.0, 6.0  # 1/s^3, m/s^2
 LINE_TILT = np.radians(62)
 LINE_RATE = np.array([*MAX_RATE[:2], 4.0])  # rad/s
 K_LINE_YAW = 6.0  # 1/s
-LEAD = 0.12  # s ahead on the curve for its acceleration
+WINDOW = (0.0, 0.1, 0.2, 0.3)  # s ahead on the line, for its mean acceleration
+DRAG, LIFT = 0.25, 0.027  # 1/s and 1/m, of the simulated drone in fast flight
 HORIZON = 3  # gates
 OFF, MISSED = 1.5, 3.0  # m from the line, and from a gate the line has left
 END, LATE = 0.15, 0.3  # s before a gate: only follow, no search for a quicker line
@@ -184,6 +185,7 @@ class LineController(Controller):
         self.position = None  # of the last step
         self.ref = None  # position and velocity on the line
         self.curve = None  # accelerations at both ends and time left, to gates[target]
+        self.next_leg = None  # accelerations and time of the leg after that
         self.target = 0
         self.wait = 0.0  # before plan may be asked again
 
@@ -284,6 +286,18 @@ class LineController(Controller):
             self.ref = p.copy(), v.copy()
             self.curve = (*leg(gates[0].center - p, v, self.end_velocity, time), time)
             self.total, self.known = total, len(gates)
+            self.next_leg = None
+            if len(gates) > 1:
+                v1, time = result.velocities[1], result.times[1]
+                self.next_leg = (*leg(gates[1].center - gates[0].center, self.end_velocity, v1, time), time)
+
+    def _ahead(self, tau):
+        """Acceleration of the line tau s ahead, also past the next gate."""
+        a0, a1, left = self.curve
+        if tau <= left or self.next_leg is None:
+            return a0 + (a1 - a0) * min(tau / left, 1.0)
+        a0, a1, time = self.next_leg
+        return a0 + (a1 - a0) * min((tau - left) / time, 1.0)
 
     def _track(self, obs, dt):
         position, velocity = obs.exact.position, obs.exact.velocity
@@ -291,13 +305,14 @@ class LineController(Controller):
         attitude = Rotation.from_quat([x, y, z, w]).as_matrix()
         accel = np.zeros(3)
         if self.curve is not None:
-            a0, a1, left = self.curve
-            accel = a0 + (a1 - a0) * min(LEAD / left, 1.0)
+            accel = np.mean([self._ahead(tau) for tau in WINDOW], axis=0)
         error = self.ref[0] - position
         self.bias = np.clip(self.bias + KI * error * dt, -MAX_BIAS, MAX_BIAS)
         accel = (accel + np.interp(self.speed, GAIN_SPEEDS, KP) * error
                  + np.interp(self.speed, GAIN_SPEEDS, KV) * (self.ref[1] - velocity) + self.bias)
 
+        flat = velocity * [1.0, 1.0, 0.0]
+        accel = accel + DRAG * flat + [0.0, 0.0, LIFT * flat @ flat]
         force = accel - [0.0, 0.0, G]
         force[2] = min(force[2], -0.4 * G)
         side = np.linalg.norm(force[:2])
@@ -310,18 +325,21 @@ class LineController(Controller):
         if np.linalg.norm(look) < 1.0 + 0.25 * np.linalg.norm(velocity):
             after = self.next_gate + 1
             look = self.gates[after].center - position if after < len(self.gates) else velocity
-        if np.linalg.norm(look[:2]) < 1.0:
-            look = velocity
         heading = np.arctan2(attitude[1, 0], attitude[0, 0])
-        if np.linalg.norm(look[:2]) > 1.0:
+        if np.linalg.norm(look[:2]) > 1.5:
             heading = np.arctan2(look[1], look[0])
         down = -force / np.linalg.norm(force)
         return Command(float(np.clip(thrust, 0.08, 0.9)), self._rates(attitude, down, heading))
 
     def _rates(self, attitude, down, heading):
-        """Controller's, with a higher yaw rate limit."""
+        """As Controller's, but a turn about down does not disturb the tilt."""
         right = np.cross(down, [np.cos(heading), np.sin(heading), 0.0])
         right /= np.linalg.norm(right)
         target = np.column_stack([np.cross(right, down), right, down])
-        error = Rotation.from_matrix(attitude.T @ target).as_rotvec()
-        return tuple(np.clip(self.k_att * error, -LINE_RATE, LINE_RATE).tolist())
+        error = Rotation.from_matrix(attitude.T @ target)
+        # First the turn that only tilts, then what is left about down.
+        x, y, z = error.as_matrix()[:, 2]
+        side = max(np.hypot(x, y), 1e-9)
+        tilt = np.arctan2(side, z) / side * np.array([-y, x, 0.0])
+        yaw = (Rotation.from_rotvec(tilt).inv() * error).as_rotvec()[2]
+        return tuple(np.clip(self.k_att * [*tilt[:2], yaw], -LINE_RATE, LINE_RATE).tolist())
