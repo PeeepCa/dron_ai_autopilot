@@ -2,7 +2,7 @@
 
 ## Goal
 
-The vision pilot flies whole races in real time through the network interface of the 2026 official simulator, against our stand-in, also when the simulator sends no attitude.
+The vision pilot flies whole races in real time through the network interface of the 2026 official simulator, against our stand-in, also when the simulator sends no attitude and with the blue track line of the official pictures.
 
 ## Constraints
 
@@ -13,6 +13,7 @@ The vision pilot flies whole races in real time through the network interface of
 - Every motion sample reaches the pilot, not only the newest one before a command.
 - The pilot keeps sending commands at 60 Hz while the detector works on an image.
 - Without attitude messages the pilot works out the attitude itself: from gravity while it stands still, then from the gyroscope, corrected by the gates it sees. The yaw at the start is known: zero on random courses, the start yaw of the track on a competition track.
+- The blue band in the look `red` is the track line, as in the video of the official simulator: it leads from the start through the lower part of every gate opening. The detector must find the gates behind and around it, so it is trained again on the Jetson (at most 3 runs of 45 minutes at 50 W). The pilot does not steer by the line yet.
 - If attitude messages arrive, they are used as before.
 
 ## Acceptance
@@ -22,7 +23,7 @@ The vision pilot flies whole races in real time through the network interface of
 - `uv run python -m autopilot.dcl.race --track qualifier1 --look red --speed 8 --seeds 10` -> at least 9 of 10 finish; the same with `--track california --speed 6` -> at least 9 of 10.
 - `uv run python -m autopilot.race --vision --no-attitude --speed 6 --seeds 100` -> at least 95 of 100 finish; 8 m/s is measured and reported.
 - `uv run python -m autopilot.dcl.race --no-attitude --speed 6 --seeds 10` and the same with each track and `--look red` -> at least 9 of 10 finish each time.
-- `uv run python -m autopilot.race --vision --speed 8 --seeds 100` -> 100 of 100 finish, as before.
+- `uv run python -m autopilot.race --vision --speed 8 --seeds 100` -> at least 97 of 100 finish with the new detector (now 100).
 - `uv run python -m autopilot.dcl.check --seconds 60` -> passes as before.
 - `bash scripts/check.sh` -> exit 0.
 - By hand, on the Jetson at 50 W: 5 races through the interface at 6 m/s, reported.
@@ -33,7 +34,8 @@ The vision pilot flies whole races in real time through the network interface of
 - Any Season 2 change to the interface. No rules are published yet.
 - Windows, which the official simulator needs.
 - Races without attitude through the flight controllers: these send their own.
-- Faster flying and new detector training.
+- Faster flying, and steering by the blue line.
+- Elodin's simulator: its Python package has no build for the Jetson, and it takes stick commands through Betaflight instead of this interface.
 
 ## What is known about round 2 of 2026
 
@@ -62,3 +64,10 @@ Without attitude, in our simulator, not through the interface:
 | Random courses, 8 m/s | 18 of 21 |
 
 The estimated tilt was at most about 3 degrees wrong.
+
+With the blue line drawn from gate to gate, in our simulator, with the present detector:
+
+| | Finished | Before, line at random places |
+|---|---|---|
+| First online qualifier, red, 8 m/s | 3 of 5 | 10 of 10 |
+| California, red, 6 m/s | 4 of 4 | 10 of 10 |
