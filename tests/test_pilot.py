@@ -313,6 +313,28 @@ def test_a_briefly_seen_gate_counts_as_farther_than_it_is():
     assert rails.flies_to(well_known)
 
 
+def test_a_briefly_seen_gate_long_out_of_sight_counts_as_much_farther():
+    old = Gate(np.array([16.0, -1.0, -2.0]), 0.0)  # 7 m past the passed gate
+    well_known = Gate(np.array([20.3, 1.5, -2.0]), 0.0)  # 11.4 m past it
+    rails = Rails()  # seed 1022 at 6 m/s without attitude: a false gate was chosen like this
+    rails.pass_gate()
+    rails.run(8, (old,))
+    rails.run(52, (well_known,))
+    assert rails.known(old).seen == 8 and rails.known(well_known).seen == 52
+    assert rails.flies_to(well_known)
+
+
+def test_a_briefly_seen_fresh_gate_counts_only_a_little_farther():
+    fresh = Gate(np.array([16.0, -1.0, -2.0]), 0.0)  # 7 m past the passed gate
+    well_known = Gate(np.array([22.0, 1.5, -2.0]), 0.0)  # 13 m past it
+    rails = Rails()
+    rails.pass_gate()
+    rails.run(32, (well_known,))
+    rails.run(8, (fresh, well_known))
+    assert rails.known(fresh).seen == 8 and rails.known(well_known).seen == 40
+    assert rails.flies_to(fresh)
+
+
 def test_a_gate_seen_seven_times_is_not_chosen():
     rails = Rails()  # false gates are seen up to 6 times (seed 1057 at 8 m/s)
     rails.pass_gate()
