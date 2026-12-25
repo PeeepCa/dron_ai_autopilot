@@ -136,8 +136,8 @@ class FakePilot:
     thrust = 0.25
     image_seconds = 0.0
 
-    def __init__(self, detector=None, tilt_gain=10.0, speed=4.0):
-        self.detector, self.speed = detector, speed
+    def __init__(self, detector=None, tilt_gain=10.0, speed=4.0, layout=None):
+        self.detector, self.speed, self.layout = detector, speed, layout
         self.found, self.partials = [], []
         self.estimator = self
         self.sensed, self.stepped = [], []
@@ -241,9 +241,9 @@ def test_images_have_no_gates_while_they_are_hidden(monkeypatch):
             return 0.2 <= time < 0.4
 
     class Watched(race.Scenery):
-        def __init__(self, seed, exposure=0.0, place=None):
+        def __init__(self, seed, exposure=0.0, place=None, look=None):
             seeds.append(seed)
-            super().__init__(seed, exposure, place)
+            super().__init__(seed, exposure, place, look)
 
         def draw(self, gates, position, attitude):
             draws.append((len(gates), np.array(position)))
@@ -314,8 +314,9 @@ def vision_results(monkeypatch, failed=(), image_ms=lambda seed: 12.0,
     """Fake `fly_by_vision`; returns the seeds it was asked to fly."""
     flown = []
 
-    def fake(seed, detector=None, on_step=None, speed=None, place=None):
+    def fake(seed, detector=None, on_step=None, speed=None, place=None, track=None, look=None):
         assert place is None, "a place without --place"
+        assert track is None and look is None, "a track or a look without the option"
         flown.append(seed)
         if options is not None:
             options.append((speed, detector))
@@ -419,9 +420,9 @@ def test_a_chosen_speed_reaches_the_pilot_and_blurs_the_images(
     exposures = []
 
     class Watched(race.Scenery):
-        def __init__(self, seed, exposure=0.0, place=None):
+        def __init__(self, seed, exposure=0.0, place=None, look=None):
             exposures.append(exposure)
-            super().__init__(seed, exposure, place)
+            super().__init__(seed, exposure, place, look)
 
     monkeypatch.setattr(race, "Scenery", Watched)
     _, pilot, _ = by_vision(monkeypatch, limit=0.1, **options)
@@ -541,9 +542,9 @@ def test_a_place_and_a_speed_reach_the_images(monkeypatch, speed, exposure):
     made = []
 
     class Watched(race.Scenery):
-        def __init__(self, seed, exposure=0.0, place=None):
+        def __init__(self, seed, exposure=0.0, place=None, look=None):
             made.append((exposure, place))
-            super().__init__(seed, exposure, place)
+            super().__init__(seed, exposure, place, look)
 
     monkeypatch.setattr(race, "Scenery", Watched)
     place = StandInPlace()
@@ -560,7 +561,8 @@ def place_races(monkeypatch, capsys, argv, failed=()):
         names.append(name)
         return StandInPlace()
 
-    def fake(seed, detector=None, on_step=None, speed=None, place=None):
+    def fake(seed, detector=None, on_step=None, speed=None, place=None, track=None, look=None):
+        assert track is None and look is None, "a track or a look without the option"
         flights.append((seed, detector, speed, place))
         reason = "gate hit" if seed in failed else "finished"
         return race.VisionResult(seed, reason, 7, 20.0 + seed, 1.43, 0.58, 12.0)
@@ -630,3 +632,116 @@ def test_an_unknown_place_is_a_usage_error(monkeypatch, capsys):
 def test_a_missing_scan_is_a_usage_error(monkeypatch, capsys):
     monkeypatch.delenv("PLACES_DIR", raising=False)
     usage_error(monkeypatch, capsys, ["--vision", "--place", "train"], "PLACES_DIR")
+
+
+# The competition tracks and the red look.
+
+
+@pytest.mark.parametrize("name, look", [
+    ("qualifier1", None), ("california", "red"), (None, "red"), (None, None),
+])
+def test_a_track_gives_the_pilot_the_layout_the_race_the_course_and_the_images_the_look(
+        monkeypatch, name, look):
+    looks, draws, judged = [], [], []
+
+    class Watched(race.Scenery):
+        def __init__(self, seed, exposure=0.0, place=None, look=None):
+            looks.append(look)
+            super().__init__(seed, exposure, place, look)
+
+        def draw(self, gates, position, attitude):
+            draws.append(gates)
+            return super().draw(gates, position, attitude)
+
+    class Judge(race.Tracker):
+        def __init__(self, course):
+            judged.append(course)
+            super().__init__(course)
+
+    def same(gates, expected):
+        assert len(gates) == len(expected)
+        for gate, wanted in zip(gates, expected):
+            assert np.array_equal(gate.center, wanted.center) and gate.yaw == wanted.yaw
+
+    monkeypatch.setattr(race, "Scenery", Watched)
+    monkeypatch.setattr(race, "Tracker", Judge)
+    _, pilot, seen = by_vision(monkeypatch, seed=3, limit=0.1, track=name, look=look)
+
+    layout, course = None, random_course(3)
+    if name:
+        from autopilot.tracks import track
+
+        layout, course = track(name, 3)
+        same(pilot.layout, layout)  # the rough one, not the gates as they stand
+    else:
+        assert not pilot.layout
+    assert looks == [look]
+    flown, = judged
+    same(flown.gates, course.gates)
+    same(draws[0], course.gates)
+    assert seen[0][0].exact.position == pytest.approx(course.start)
+
+
+def option_races(monkeypatch, capsys, argv):
+    """`main(argv)` with faked flights: exit code, lines and what each flight was given."""
+    flights = []
+
+    def fake(seed, detector=None, on_step=None, speed=None, place=None, track=None, look=None):
+        assert place is None
+        flights.append((seed, detector, speed, track, look))
+        return race.VisionResult(seed, "finished", 11, 34.0, 0.4, 0.2, 12.0)
+
+    monkeypatch.setattr(race, "fly_by_vision", fake)
+    for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
+        monkeypatch.setenv(name, "1")
+    threads = cv2.getNumThreads()
+    try:
+        code, lines = command_line(monkeypatch, capsys, argv)
+    finally:
+        cv2.setNumThreads(threads)
+    return code, lines, flights
+
+
+@pytest.mark.parametrize("argv, name, look", [
+    (["--track", "qualifier1"], "qualifier1", None),
+    (["--track", "california", "--look", "red"], "california", "red"),
+    (["--look", "red"], None, "red"),
+])
+def test_track_and_look_reach_every_flight(monkeypatch, capsys, argv, name, look):
+    code, lines, flights = option_races(
+        monkeypatch, capsys, ["--vision", "--speed", "6", "--seeds", "2", *argv])
+    assert code == 0
+    assert flights == [(seed, None, 6.0, name, look) for seed in (0, 1)]
+    assert lines[-1] == "finished 2/2, 12.0 ms per image, 34.0 s on average"
+
+
+def test_track_and_look_reach_the_flights_with_a_gpu(monkeypatch, capsys):
+    monkeypatch.setattr(race, "Detector", lambda gpu=False: SimpleNamespace(gpu=gpu))
+    _, _, flights = option_races(
+        monkeypatch, capsys,
+        ["--vision", "--gpu", "--track", "california", "--look", "red", "--seeds", "1"])
+    (_, detector, _, name, look), = flights
+    assert detector.gpu
+    assert (name, look) == ("california", "red")
+
+
+@pytest.mark.parametrize("argv, words", [
+    (["--track", "california"], ["--track", "--vision"]),
+    (["--look", "red"], ["--look", "--vision"]),
+    (["--vision", "--place", "train", "--track", "california"], ["--track", "--place"]),
+    (["--vision", "--place", "train", "--look", "red"], ["--look", "--place"]),
+    (["--vision", "--track", "nowhere"], ["--track", "qualifier1", "california"]),
+    (["--vision", "--look", "blue"], ["--look", "red"]),
+])
+def test_wrong_use_of_track_or_look_is_a_usage_error(monkeypatch, capsys, argv, words):
+    monkeypatch.setattr(race, "Place", lambda name: StandInPlace())
+    flown = vision_results(monkeypatch)
+    monkeypatch.setattr(race, "fly", lambda seed: flown.append(seed))
+    monkeypatch.setattr(race, "ProcessPoolExecutor", InlinePool)
+    with pytest.raises(SystemExit) as stop:
+        race.main(["--seeds", "1", *argv])
+    # The last line alone: the usage above it names every option.
+    message = capsys.readouterr().err.strip().splitlines()[-1]
+    assert stop.value.code == 2 and not flown
+    assert "unrecognized" not in message
+    assert all(word in message for word in words), message
