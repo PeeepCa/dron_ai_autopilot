@@ -583,3 +583,19 @@ def test_with_an_attitude_the_results_are_as_before():
     got = [position, velocity, estimator.accel_error, estimator.gates[-1].center]
     np.testing.assert_allclose(got, BEFORE, rtol=0, atol=1e-9)
     assert np.allclose(estimator.gyro_error, 0)
+
+
+@pytest.mark.parametrize("seed", [2, 5, 8])
+def test_a_second_of_standing_still_gives_the_gyroscope_error(seed):
+    rng = np.random.default_rng(seed)
+    error = np.array([0.01, -0.01, 0.01])
+    accel_error = rng.uniform(-0.2, 0.2, 3)
+    estimator = Estimator(start_yaw=np.radians(70.0))
+    at_rest = TILTED.inv().apply(-GRAVITY) + accel_error
+    for step in range(int(round(STILL / DT))):
+        estimator.sense(step * DT, at_rest + rng.normal(0, 0.3, 3), None,
+                        error + rng.normal(0, 0.02, 3))
+        position, velocity = estimator.now()
+        # At most what 0.2 m/s^2 per axis of accelerometer error does in 1 s.
+        assert np.linalg.norm(position) < 0.2 and np.linalg.norm(velocity) < 0.35
+    assert np.abs(estimator.gyro_error - error).max() < 0.004, estimator.gyro_error
