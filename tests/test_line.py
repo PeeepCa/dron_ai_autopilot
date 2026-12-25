@@ -70,7 +70,7 @@ def check(result, position, velocity, gates, speed, acceleration, passed=None):
         q, w, a = curve(position, velocity, g.center, v, float(t))
         assert np.linalg.norm(w, axis=1).max() <= speed + 0.02, f"leg {i}: speed"
         assert np.linalg.norm(a[:, :2], axis=1).max() <= acceleration + 0.05, f"leg {i}"
-        assert a[:, 2].max() <= 5.05 and a[:, 2].min() >= -12.05, f"leg {i}: vertical"
+        assert a[:, 2].max() <= 4.05 and a[:, 2].min() >= -12.05, f"leg {i}: vertical"
         # Down is positive.
         assert q[:, 2].max() <= max(position[2], g.center[2]) + 0.41, f"leg {i}: low"
         for frame in (before, g):
@@ -363,6 +363,27 @@ def test_a_gate_counts_when_its_plane_is_crossed_inside_the_opening(right, down,
         elif along > 0.01:
             # At once, not some way past the gate.
             assert controller.next_gate == int(counts), f"{along:.2f} m past"
+
+
+def test_a_gate_counts_when_it_moves_as_the_drone_crosses_it():
+    controller = line.LineController(Course(START, 0.0, row((10, 0), (20, 0))), speed=10.0)
+    controller.step(seen(0.0, (9.75, 0.0, -2.0), (9.0, 0.0, 0.0)))
+    controller.step(seen(1 / 60, (9.9, 0.0, -2.0), (9.0, 0.0, 0.0)))
+    assert controller.next_gate == 0
+    controller.gates = row((9.8, 0), (20, 0))
+    controller.step(seen(2 / 60, (10.05, 0.0, -2.0), (9.0, 0.0, 0.0)))
+    assert controller.next_gate == 1
+
+
+@pytest.mark.parametrize("speed", [2.0, 3.0])
+def test_slow_flight_follows_a_line_too(speed):
+    controller = line.LineController(Course(START, 0.0, row((6, 0), (12, 1))), speed=speed)
+    lines = 0
+    for obs, _, tracker in fly(Course(START, 0.0, controller.gates), controller, 20.0):
+        lines += controller.curve is not None
+        if tracker.finished:
+            break
+    assert tracker.finished and lines > 0.8 * 120 * obs.time
 
 
 def within_limits(command):

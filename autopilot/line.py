@@ -183,6 +183,7 @@ class LineController(Controller):
         self.k_att[2] = K_LINE_YAW
         self.bias = np.zeros(3)
         self.position = None  # of the last step
+        self.short = False  # of the next gate's plane at the last step
         self.ref = None  # position and velocity on the line
         self.curve = None  # accelerations at both ends and time left, to gates[target]
         self.next_leg = None  # accelerations and time of the leg after that
@@ -219,9 +220,13 @@ class LineController(Controller):
         gate = self.gates[self.next_gate]
         axis = np.array([np.cos(gate.yaw), np.sin(gate.yaw), 0.0])
         a, b = (before - gate.center) @ axis, (position - gate.center) @ axis
-        if not (a < 0 <= b and b - a < OFF):
+        crossed = self.short and b >= 0
+        self.short = b < 0
+        if not crossed or b - a >= OFF:
             return
-        offset = before + a / (a - b) * (position - before) - gate.center
+        # The gate may have moved past the last position since then.
+        part = a / (a - b) if a < 0 else 1.0
+        offset = before + part * (position - before) - gate.center
         if max(abs(offset[1] * axis[0] - offset[0] * axis[1]), abs(offset[2])) < OPENING / 2:
             self.next_gate += 1
             self.been_before = False
@@ -255,7 +260,7 @@ class LineController(Controller):
     def _steer(self, position, velocity):
         """Keep the curve on its gate and ask for a new line when there is reason to."""
         gates = self.gates[self.target:self.target + HORIZON]
-        acceleration = 7.0 + (self.speed - 10.0)
+        acceleration = max(self.speed - 3.0, 3.0)
         left = 0.0 if self.curve is None else self.curve[2]
         bad = False
         if left > END:
