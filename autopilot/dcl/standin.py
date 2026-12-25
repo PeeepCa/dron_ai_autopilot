@@ -34,6 +34,7 @@ from autopilot.types import Command
 
 FRAME_STEPS = 4
 HEARTBEAT_STEPS = 30
+DRAWERS = 2  # drawing processes: an image takes 43 ms on the Jetson at 50 W, longer than a frame
 MAX_DRAWING = 3  # images at once; while so many are unfinished, no new one is started
 
 
@@ -91,19 +92,21 @@ def _receive(telemetry, heartbeats, commands):
     return command
 
 
-def _start_drawing(seed, look, course):
-    """Make the drawing process ready, with the seed's Scenery."""
+def _start_drawing(ready, seed, look, course):
+    """Make a drawing process ready, with the seed's Scenery."""
     global _scenery
     parent = multiprocessing.parent_process()
     # A killed stand-in cannot end this process, which would then wait for ever.
     threading.Thread(target=lambda: (parent.join(), os._exit(1)), daemon=True).start()
     cv2.setNumThreads(1)
     _scenery = Scenery(seed, EXPOSURE, look=look)
-    # The first image is slow; another Scenery, so that the race's stays untouched.
-    Scenery(seed, EXPOSURE, look=look).draw(course.gates, course.start, (1.0, 0.0, 0.0, 0.0))
+    # The first image is slow, and every process must begin the track line at the start.
+    _scenery.draw(course.gates, course.start, (1.0, 0.0, 0.0, 0.0))
+    ready.wait()  # for the other processes, so that none starts during the race
 
 
-def _draw(*view):
+def _draw(last, *view):
+    _scenery._last = last  # the attitude one image before, which another process may have drawn
     return cv2.imencode(".jpg", _scenery.draw(*view))[1].tobytes()
 
 
@@ -159,10 +162,13 @@ def race(seed, host, mavlink_port, vision_port, track=None, look=None, attitude=
     frames = skipped = steps = 0
     late = 0.0
     obs = link.observe()
-    # A process, not a thread: drawing must not hold up the physics.
-    with ProcessPoolExecutor(1, multiprocessing.get_context("spawn"),
-                             _start_drawing, (seed, look, course)) as pool:
-        pool.submit(os.getpid).result()  # ready before the clock starts
+    last = obs.attitude  # at the image before
+    # Processes, not threads: drawing must not hold up the physics.
+    context = multiprocessing.get_context("spawn")
+    with ProcessPoolExecutor(DRAWERS, context, _start_drawing,
+                             (context.Barrier(DRAWERS), seed, look, course)) as pool:
+        for ready in [pool.submit(os.getpid) for _ in range(DRAWERS)]:
+            ready.result()  # before the clock starts
         start = time.perf_counter()
         while not reason:
             wait = start + (steps + 1) * DT - time.perf_counter()
@@ -184,9 +190,10 @@ def race(seed, host, mavlink_port, vision_port, track=None, look=None, attitude=
                 if sum(not drawing.done() for _, drawing in pending) < MAX_DRAWING:
                     gates = () if sensors.gates_hidden(obs.time) else course.gates
                     view = gates, obs.exact.position, obs.attitude
-                    pending.append((steps, pool.submit(_draw, *view)))
+                    pending.append((steps, pool.submit(_draw, last, *view)))
                 else:
                     skipped += 1
+                last = obs.attitude
             sensed = sensors.observe(replace(true, time=steps * DT), None)
             if not attitude:
                 sensed = replace(sensed, attitude=None)

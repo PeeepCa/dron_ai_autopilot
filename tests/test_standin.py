@@ -241,22 +241,25 @@ def tell(link, command):
 
 RotorpyLink.step = tell
 from autopilot.dcl import standin
-if float(sys.argv.pop(1)):
+if slow := float(sys.argv.pop(1)):
     sys.path.append("tests")  # the drawing process gets this path too
+    from functools import partial
     from test_standin import slow_draw
-    standin._draw = slow_draw
+    standin._draw = partial(slow_draw, slow)
 standin.main()
 """
 
-SLOW = 0.15  # s more per image, several times the 33 ms between two
+SLOW = 0.15  # s per image, several times the 33 ms between two
 
 
-def slow_draw(*view):
-    time.sleep(SLOW)
-    return standin._draw(*view)
+def slow_draw(seconds, *view):
+    begun = time.perf_counter()
+    image = standin._draw(*view)
+    time.sleep(max(0.0, begun + seconds - time.perf_counter()))
+    return image
 
 
-def fly_race(options, policy, slow=False):
+def fly_race(options, policy, slow=0.0):
     """One race; after WAIT s, `policy(exact state or None)` gives thrust and rates."""
     vision = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     side = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -267,7 +270,7 @@ def fly_race(options, policy, slow=False):
     port = free_port()
     conn = mavutil.mavlink_connection(f"udpin:127.0.0.1:{port}", dialect="common")
     command = [
-        sys.executable, "-c", CHILD, str(side.getsockname()[1]), str(int(slow)),
+        sys.executable, "-c", CHILD, str(side.getsockname()[1]), str(slow),
         "--race", "--seed", str(RACE_SEED), "--host", "127.0.0.1",
         "--mavlink-port", str(port), "--vision-port", str(vision.getsockname()[1]),
         *options,
@@ -386,7 +389,7 @@ def hover(state):
 
 def test_race_does_not_wait_for_a_slow_drawing():
     """Physics stays on time; images are late or skipped, in order, and none is lost."""
-    race = fly_race(["--track", "qualifier1", "--look", "red"], hover, slow=True)
+    race = fly_race(["--track", "qualifier1", "--look", "red"], hover, slow=SLOW)
     summary, frames = race["summary"], race["frames"]
     assert summary["time"] > 6.0
     assert summary["late_ms"] < 100
@@ -398,6 +401,13 @@ def test_race_does_not_wait_for_a_slow_drawing():
     # one image per 4 steps: sent, skipped or still on its way at the end
     due = 30 * race["imu_time"]
     assert due - 8 < summary["frames_sent"] + summary["frames_skipped"] <= due + 1
+
+
+def test_race_skips_few_images_when_a_drawing_takes_longer_than_a_frame():
+    """On the Jetson at 50 W a drawing takes 43 ms, with 33 ms between two images."""
+    summary = fly_race([], hover, slow=0.045)["summary"]
+    assert summary["time"] > 1.0
+    assert summary["frames_skipped"] <= 0.1 * summary["frames_sent"]
 
 
 def test_killed_standin_leaves_no_process():
@@ -421,9 +431,24 @@ def test_killed_standin_leaves_no_process():
 def test_race_images_are_the_scenerys(crashed):
     layout, course = tracks.track("qualifier1", RACE_SEED)
     scenery = Scenery(RACE_SEED, EXPOSURE, look="red")
-    for frame in crashed["frames"][:3]:  # standing still: the same view each time
+    drawn = []
+    for _ in range(4):  # standing still: the same view each time, with other noise
         image = scenery.draw(course.gates, course.start, np.array([1.0, 0.0, 0.0, 0.0]))
-        assert frame.jpeg == cv2.imencode(".jpg", image)[1].tobytes()
+        drawn.append(cv2.imencode(".jpg", image)[1].tobytes())
+    # Each drawing process has its own Scenery and draws one image before the race.
+    assert all(frame.jpeg in drawn[1:] for frame in crashed["frames"][:3])
+
+
+def test_images_do_not_depend_on_which_process_drew_the_one_before(monkeypatch):
+    course = tracks.track("qualifier1", RACE_SEED)[1]
+    turned = np.array([np.cos(0.05), 0.0, 0.0, np.sin(0.05)])
+    images = []
+    for before in (np.array([1.0, 0.0, 0.0, 0.0]), turned):  # what this process drew last
+        scenery = Scenery(RACE_SEED, EXPOSURE, look="red")
+        scenery.draw(course.gates, course.start, before)
+        monkeypatch.setattr(standin, "_scenery", scenery, raising=False)
+        images.append(standin._draw(turned, course.gates, course.start, turned))
+    assert images[0] == images[1]
 
 
 def still_values(race, name, *fields):
