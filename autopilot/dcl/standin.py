@@ -9,9 +9,13 @@ flies one race of our simulator.
 import argparse
 import json
 import math
+import multiprocessing
+import os
 import socket
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from collections import deque
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 
 import cv2
@@ -25,11 +29,12 @@ from autopilot.dcl.vision import split_frame
 from autopilot.race import EXPOSURE, VISION_TIME_LIMIT, _end, _link
 from autopilot.sim.rotorpy_link import DT, MAX_THRUST_TO_WEIGHT, RotorpyLink
 from autopilot.sim.scenery import Scenery
-from autopilot.sim.sensors import Sensors
+from autopilot.sim.sensors import IMAGE_DELAY, Sensors
 from autopilot.types import Command
 
 FRAME_STEPS = 4
 HEARTBEAT_STEPS = 30
+MAX_DRAWING = 3  # images at once; while so many are unfinished, no new one is started
 
 
 class _Udp:
@@ -86,6 +91,22 @@ def _receive(telemetry, heartbeats, commands):
     return command
 
 
+def _start_drawing(seed, look, course):
+    """Make the drawing process ready, with the seed's Scenery."""
+    global _scenery
+    parent = multiprocessing.parent_process()
+    # A killed stand-in cannot end this process, which would then wait for ever.
+    threading.Thread(target=lambda: (parent.join(), os._exit(1)), daemon=True).start()
+    cv2.setNumThreads(1)
+    _scenery = Scenery(seed, EXPOSURE, look=look)
+    # The first image is slow; another Scenery, so that the race's stays untouched.
+    Scenery(seed, EXPOSURE, look=look).draw(course.gates, course.start, (1.0, 0.0, 0.0, 0.0))
+
+
+def _draw(*view):
+    return cv2.imencode(".jpg", _scenery.draw(*view))[1].tobytes()
+
+
 def run(seconds, seed, host, mavlink_port, vision_port):
     """Serve one flight and return the summary."""
     course = random_course(seed)
@@ -128,20 +149,20 @@ def race(seed, host, mavlink_port, vision_port, track=None, look=None, attitude=
     course = tracks.track(track, seed)[1] if track else random_course(seed)
     link = _link(seed, course)
     sensors = Sensors(seed)
-    scenery = Scenery(seed, EXPOSURE, look=look)
     tracker = Tracker(course)
     telemetry = _Udp((host, mavlink_port))
     vision = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
-    def draw(*view):
-        return cv2.imencode(".jpg", scenery.draw(*view))[1].tobytes()
-
-    command = reason = frame_time = None
+    command = reason = None
     commands, heartbeats = [], []
-    frames = steps = 0
+    pending = deque()  # (step, drawing) of the images not yet sent
+    frames = skipped = steps = 0
     late = 0.0
     obs = link.observe()
-    with ThreadPoolExecutor(1) as pool:  # drawing must not hold up the physics
+    # A process, not a thread: drawing must not hold up the physics.
+    with ProcessPoolExecutor(1, multiprocessing.get_context("spawn"),
+                             _start_drawing, (seed, look, course)) as pool:
+        pool.submit(os.getpid).result()  # ready before the clock starts
         start = time.perf_counter()
         while not reason:
             wait = start + (steps + 1) * DT - time.perf_counter()
@@ -159,11 +180,14 @@ def race(seed, host, mavlink_port, vision_port, track=None, look=None, attitude=
                 true = obs
             else:  # on the ground the specific force is gravity's
                 true = replace(obs, accel=np.array([0.0, 0.0, -9.81]))
-            image = None
             if steps % FRAME_STEPS == 0:
-                gates = () if sensors.gates_hidden(obs.time) else course.gates
-                image = pool.submit(draw, gates, obs.exact.position, obs.attitude)
-            sensed = sensors.observe(replace(true, time=steps * DT), image)
+                if sum(not drawing.done() for _, drawing in pending) < MAX_DRAWING:
+                    gates = () if sensors.gates_hidden(obs.time) else course.gates
+                    view = gates, obs.exact.position, obs.attitude
+                    pending.append((steps, pool.submit(_draw, *view)))
+                else:
+                    skipped += 1
+            sensed = sensors.observe(replace(true, time=steps * DT), None)
             if not attitude:
                 sensed = replace(sensed, attitude=None)
             if steps % HEARTBEAT_STEPS == 1:
@@ -171,10 +195,9 @@ def race(seed, host, mavlink_port, vision_port, track=None, look=None, attitude=
                     mavlink.MAV_TYPE_QUADROTOR, mavlink.MAV_AUTOPILOT_GENERIC, 0, 0, 0
                 )
             _send_telemetry(telemetry.mav, sensed)
-            if sensed.frame_time != frame_time:
-                frame_time = sensed.frame_time
-                jpeg = sensed.frame.result()
-                for packet in split_frame(jpeg, frames, round(frame_time * 1e9)):
+            while pending and steps - pending[0][0] >= IMAGE_DELAY and pending[0][1].done():
+                shown, drawing = pending.popleft()
+                for packet in split_frame(drawing.result(), frames, round(shown * DT * 1e9)):
                     vision.sendto(packet, (host, vision_port))
                 frames += 1
     telemetry.socket.close()
@@ -188,6 +211,7 @@ def race(seed, host, mavlink_port, vision_port, track=None, look=None, attitude=
         "gates": tracker.next_gate,
         "time": obs.time,
         "late_ms": 1000 * late,
+        "frames_skipped": skipped,
     }
 
 

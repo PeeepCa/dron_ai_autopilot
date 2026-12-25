@@ -75,12 +75,17 @@ def main(argv=None):
                      attitude=not args.no_attitude, gpu=args.gpu)
         lost = result["frames_sent"] - result["frames_received"]
         rate = result["command_rate_hz"]
-        failed = failed or lost != 0 or not 50 <= rate <= 99
+        late = result["late_ms"]
+        skipped = result["frames_skipped"]
+        starved = 10 * skipped > result["frames_sent"] + skipped
+        failed = failed or lost != 0 or not 50 <= rate <= 99 or late > 100 or starved
         if result["reason"] == "finished":
             times.append(result["time"])
         print(f"seed {seed}: {result['reason']}, {result['gates']} gates, "
-              f"{result['time']:.1f} s, {lost} lost images, commands at {rate:.1f} Hz, "
-              f"{result['late_ms']:.0f} ms late at most", flush=True)
+              f"{result['time']:.1f} s, {lost} lost images, {skipped} skipped, commands at {rate:.1f} Hz, "
+              f"{late:.0f} ms late at most"
+              f"{' (not real time)' if late > 100 else ''}"
+              f"{' (too many skipped images)' if starved else ''}", flush=True)
     summary = f"finished {len(times)}/{args.seeds}"
     if times:
         summary += f", {np.mean(times):.1f} s on average"
