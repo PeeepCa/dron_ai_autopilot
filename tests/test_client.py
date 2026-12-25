@@ -5,6 +5,7 @@ import sys
 import time
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pytest
 from pymavlink.dialects.v20 import common as mavlink
@@ -13,6 +14,7 @@ from scipy.spatial.transform import Rotation
 from autopilot.course import random_course
 from autopilot.dcl.check import verdict
 from autopilot.dcl.client import Client
+from autopilot.dcl.vision import split_frame
 from autopilot.types import Command
 
 ROOT = Path(__file__).parents[1]
@@ -193,14 +195,14 @@ def sample_time(i):
     return T0 + i / IMU_RATE
 
 
-def feed(samples, per_turn, attitude, ahead=0):
+def feed(samples, per_turn, attitude, ahead=0, image_time=None):
     """The client's run, given `per_turn` more samples each time round its loop.
 
     The newest ATTITUDE that has arrived is `ahead` samples past the newest IMU sample.
     """
-    mavlink_port = free_port()
+    mavlink_port, vision_port = free_port(), free_port()
     pilot = Sensing()
-    client = Client(pilot, mavlink_port=mavlink_port, vision_port=free_port())
+    client = Client(pilot, mavlink_port=mavlink_port, vision_port=vision_port)
     simulator = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
     class Out:
@@ -233,6 +235,10 @@ def feed(samples, per_turn, attitude, ahead=0):
         end = end or time.perf_counter() + 0.2
         return time.perf_counter() < end
 
+    if image_time is not None:
+        jpeg = cv2.imencode(".jpg", np.zeros((360, 640, 3), np.uint8))[1].tobytes()
+        for packet in split_frame(jpeg, 0, round(image_time * 1e9)):
+            simulator.sendto(packet, ("127.0.0.1", vision_port))
     try:
         client.run(30, running=running)
     finally:
@@ -268,3 +274,11 @@ def test_without_attitude_messages_commands_start_after_1_s_of_samples():
     assert pilot.stepped[0].time - T0 >= 1.0 - 1e-5
     assert_every_sample_once_in_order(pilot, 360)
     assert all(o.attitude is None for o in pilot.sensed + pilot.stepped)
+
+
+@pytest.mark.parametrize("image_time, handed_on", [(T0 - 0.1, False), (T0, True)])
+def test_no_image_older_than_the_first_motion_sample(image_time, handed_on):
+    """The estimator has no attitude for an earlier image."""
+    pilot = feed(60, 1, attitude=True, image_time=image_time)
+    assert pilot.stepped
+    assert all((obs.frame is not None) == handed_on for obs in pilot.stepped)
