@@ -1,12 +1,18 @@
 import dataclasses
+import multiprocessing
+import os
 import time
+from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 import pytest
 
-from autopilot.course import Gate, random_course
+from autopilot import line, race, tracks
+from autopilot.course import Course, Gate, Tracker, random_course
 from autopilot.line import Plan, leg, plan
+from autopilot.sim.rotorpy_link import RotorpyLink
 from autopilot.tracks import TRACKS
+from autopilot.types import ExactState, Observation
 
 ACCELERATION = {10: 7.0, 12: 9.0}
 
@@ -205,3 +211,194 @@ def test_a_plan_with_three_gates_takes_8_ms_at_most():
         seconds.append(time.perf_counter() - start)
     assert len(seconds) >= 30
     assert np.median(seconds) <= 0.008, f"median {1000 * np.median(seconds):.1f} ms"
+
+
+# LineController, with the exact position.
+
+START = np.array([0.0, 0.0, -2.0])
+
+
+def fly(course, controller, seconds, link=None, before_step=None):
+    """60 Hz commands, 120 Hz physics; yields the state, command and event of each step."""
+    link = link or RotorpyLink(course.start, course.start_yaw)
+    tracker = Tracker(course)
+    obs = link.observe()
+    while obs.time < seconds:
+        if link.steps % 2 == 0:
+            if before_step:
+                before_step(obs)
+            command = controller.step(obs)
+        before = obs.exact.position
+        obs = link.step(command)
+        event = tracker.update(before, obs.exact.position)
+        assert event in (None, "pass"), (
+            f"{event} at {obs.time:.2f} s, {obs.exact.position.round(2)}")
+        yield obs, command, tracker
+
+
+def one_race(name, seed):
+    course = random_course(seed) if name == "random" else tracks.track(name, seed)[1]
+    controller = line.LineController(course, speed=10.0)
+    try:
+        for obs, _, tracker in fly(course, controller, 60.0, link=race._link(seed, course)):
+            if tracker.finished:
+                return name, seed, "finished", obs.time
+    except AssertionError as error:
+        return name, seed, str(error).splitlines()[0], None
+    return name, seed, f"time limit, {tracker.next_gate} gates", None
+
+
+RACE_SEEDS = range(1000, 1008)
+
+
+@pytest.fixture(scope="module")
+def races():
+    names = [n for n in ("random", "qualifier1", "california") for _ in RACE_SEEDS]
+    seeds = list(RACE_SEEDS) * 3
+    with pytest.MonkeyPatch.context() as patch:
+        for variable in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
+            patch.setenv(variable, "1")
+        with ProcessPoolExecutor(min(4, os.cpu_count()),
+                                 multiprocessing.get_context("spawn")) as pool:
+            return list(pool.map(one_race, names, seeds))
+
+
+@pytest.mark.parametrize("name, average", [
+    ("random", 14.5), ("qualifier1", 19.5), ("california", 20.0)])
+def test_races_at_10_m_per_s_all_finish_and_are_quick(races, name, average):
+    results = [r for r in races if r[0] == name]
+    assert len(results) == len(RACE_SEEDS)
+    assert not [r for r in results if r[2] != "finished"]
+    mean = np.mean([r[3] for r in results])
+    assert mean <= average, f"{mean:.1f} s"
+
+
+def row(*places):
+    """Gates at (north, east), all facing north."""
+    return tuple(gate(north, east) for north, east in places)
+
+
+@pytest.mark.parametrize("side", [0.4, -0.4])
+def test_a_gate_that_moves_during_the_approach_is_still_passed(side):
+    known, true = row((12, 0), (24, 0), (36, 0)), row((12, 0), (24, side), (36, 0))
+    controller = line.LineController(Course(START, 0.0, known), speed=10.0)
+    assert controller.complete is True
+
+    def move(obs):
+        # 6 m short of the second gate.
+        if controller.next_gate == 1 and obs.exact.position[0] > 18:
+            controller.gates = true
+
+    crossing = None
+    for obs, _, tracker in fly(Course(START, 0.0, true), controller, 10.0, before_step=move):
+        if crossing is None and tracker.next_gate == 2:
+            crossing = obs.exact.position
+        # The controller sees every second step, so it may count one step later.
+        if tracker.finished and controller.next_gate == 3:
+            break
+    assert tracker.finished and controller.next_gate == 3
+    # Following the old place would cross 0.4 m beside the new one.
+    assert abs(crossing[1] - side) < 0.3, crossing
+
+
+def test_gates_that_appear_during_the_flight_are_flown_without_stopping():
+    course = random_course(1000)
+    course = Course(course.start, course.start_yaw, course.gates[:5])
+    known = Course(course.start, course.start_yaw, course.gates[:1])
+    controller = line.LineController(known, speed=10.0)
+    controller.complete = False
+
+    def appear(obs):
+        count = len(controller.gates)
+        if (count < len(course.gates) and controller.next_gate == count - 1
+                and np.linalg.norm(controller.gates[-1].center - obs.exact.position) < 6):
+            controller.gates = course.gates[:count + 1]
+
+    slowest = np.inf
+    for obs, _, tracker in fly(course, controller, 20.0, before_step=appear):
+        if tracker.next_gate >= 1:
+            slowest = min(slowest, np.linalg.norm(obs.exact.velocity))
+        if tracker.finished and controller.next_gate == len(course.gates):
+            break
+    assert tracker.finished, f"{tracker.next_gate} gates of {len(course.gates)}"
+    assert controller.next_gate == len(course.gates)
+    assert slowest > 3.0
+
+
+def seen(t, position, velocity):
+    return Observation(t, np.zeros(3), np.array([0.0, 0.0, -9.81]), np.array([1.0, 0, 0, 0]),
+                       exact=ExactState(np.array(position, float), np.array(velocity, float)))
+
+
+@pytest.mark.parametrize("right, down, counts", [
+    (0.0, 0.0, True), (0.6, 0.0, True), (-0.6, 0.6, True), (0.0, -0.6, True),
+    (0.9, 0.0, False), (-0.9, 0.0, False), (0.0, 0.9, False), (0.0, -0.9, False)])
+def test_a_gate_counts_when_its_plane_is_crossed_inside_the_opening(right, down, counts):
+    course = Course(START, 0.0, row((10, 0), (20, 0)))
+    controller = line.LineController(course, speed=10.0)
+    step = 8.0 / 60
+    for k in range(16):  # from 1.0 m before the plane to 1.0 m past it
+        along = -1.0 + k * step
+        controller.step(seen(k / 60, (10 + along, right, -2.0 + down), (8.0, 0.0, 0.0)))
+        if along < -0.01:
+            assert controller.next_gate == 0, f"counted {-along:.2f} m early"
+        elif along > 0.01:
+            # At once, not some way past the gate.
+            assert controller.next_gate == int(counts), f"{along:.2f} m past"
+
+
+def within_limits(command):
+    p, q, r = command.body_rates
+    return (np.isfinite([command.thrust, p, q, r]).all() and 0 <= command.thrust <= 1
+            and abs(p) <= 6 and abs(q) <= 6 and abs(r) <= 4 + 1e-9)
+
+
+@pytest.mark.parametrize("from_north", [0.0, 6.0])  # where plan starts to find no line
+def test_without_a_plan_it_goes_on_towards_the_gate(monkeypatch, from_north):
+    gates = row((12, 0), (24, 3))
+    calls, lost = [], []
+    real = line.plan
+
+    def maybe(*args, **kwargs):
+        if not lost:
+            return real(*args, **kwargs)
+        calls.append(1)
+
+    monkeypatch.setattr(line, "plan", maybe)
+    controller = line.LineController(Course(START, 0.0, gates), speed=10.0)
+
+    def lose(obs):
+        if obs.exact.position[0] >= from_north and not lost:
+            lost.append(1)
+            # A new gate place, so that it has to ask for a line again.
+            controller.gates = (gates[0], gate(24, 3.4))
+
+    goal = gates[0] if not from_north else gate(24, 3.4)
+    nearest = np.inf
+    course = Course(START, 0.0, (gates[0], gate(24, 3.4)))
+    for obs, command, _ in fly(course, controller, 8.0, before_step=lose):
+        assert within_limits(command), command
+        nearest = min(nearest, np.linalg.norm(obs.exact.position - goal.center))
+        if nearest < 2:
+            break
+    assert calls, "autopilot.line.plan was not asked"
+    assert nearest < 2, f"came no nearer than {nearest:.1f} m"
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_after_the_last_gate_it_stops_beyond_it(complete):
+    course = Course(START, 0.0, row((12, 0)))
+    controller = line.LineController(course, speed=10.0)
+    controller.complete = complete
+    passed = None
+    for obs, command, tracker in fly(course, controller, 16.0):
+        assert within_limits(command), command
+        if passed is None and tracker.finished:
+            passed = obs.time
+        if passed is not None and obs.time > passed + 6:
+            break
+    assert passed is not None and controller.next_gate == 1
+    north, east, down = obs.exact.position
+    # Controller holds 4 m past the last gate.
+    assert 14.5 < north < 17.5 and abs(east) < 0.5 and abs(down + 2) < 0.5, obs.exact.position
+    assert np.linalg.norm(obs.exact.velocity) < 0.5
