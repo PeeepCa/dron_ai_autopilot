@@ -1,4 +1,5 @@
 from dataclasses import FrozenInstanceError
+from typing import get_args, get_type_hints
 
 import numpy as np
 import pytest
@@ -33,6 +34,11 @@ def test_observation_with_camera_and_exact_state():
     assert obs.exact is exact
     np.testing.assert_array_equal(exact.position, [1.0, 2.0, -3.0])
     np.testing.assert_array_equal(exact.velocity, [0.0, 0.0, 0.0])
+
+
+def test_an_observation_may_have_no_attitude():
+    assert Observation(1.5, GYRO, ACCEL, None).attitude is None
+    assert set(get_args(get_type_hints(Observation)["attitude"])) == {np.ndarray, type(None)}
 
 
 @pytest.mark.parametrize("thrust", [0.0, 0.25, 1.0])

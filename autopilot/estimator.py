@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from itertools import pairwise
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 from autopilot.camera import HEIGHT, WIDTH, F, ned_offsets
 
@@ -12,11 +13,9 @@ GRAVITY = np.array([0.0, 0.0, 9.81])
 # The state is position, velocity, accelerometer error, then 3 numbers per gate centre.
 POSITION, VELOCITY, ERROR = slice(0, 3), slice(3, 6), slice(6, 9)
 DRONE = 9
-
-
-def _gate(index):
-    """Where gate `index` is in the state."""
-    return slice(DRONE + 3 * index, DRONE + 3 * index + 3)
+# Only when the attitude is worked out: its error (rotation in NED) and the gyroscope's.
+THETA, GBIAS = slice(9, 12), slice(12, 15)
+MOVING_RATE, MOVING_FORCE = 0.2, 2.0  # rad/s and m/s^2 off gravity: no longer standing
 
 
 def _rotation(attitude):
@@ -64,8 +63,11 @@ class KnownGate:
 class Estimator:
     """Kalman filter in the drone's own frame, which starts at zero."""
 
-    def __init__(self, layout=()):
-        """`layout`: roughly known gates (centre from the start, yaw), in flying order."""
+    def __init__(self, layout=(), start_yaw=0.0):
+        """`layout`: roughly known gates (centre from the start, yaw), in flying order.
+
+        `start_yaw` is used only if no attitude is given.
+        """
         self.layout = tuple(layout)
         self.gates, places = [], {}
         self._slots = {}  # gate index to its number in the state, if that differs
@@ -82,16 +84,33 @@ class Estimator:
         self._accel = None
         self._attitude = np.array([1.0, 0.0, 0.0, 0.0])
         self._replaced = 0
+        self._start_yaw = start_yaw
+        self._drone = DRONE  # numbers in the state before the gates
+        self._still = None  # sum of the specific force while standing
+        self._rates, self._count = 0.0, 0  # sum and number of rates while standing
+        self._time = self._gyro = None  # of the last sample without attitude
+
+    def _gate(self, index):
+        """Where gate `index` is in the state."""
+        return slice(self._drone + 3 * index, self._drone + 3 * index + 3)
 
     def _where(self, index):
         """Where the centre of `gates[index]` is in the state."""
-        return _gate(self._slots.get(index, index))
+        return self._gate(self._slots.get(index, index))
 
     @property
     def accel_error(self):
         return self._x[ERROR].copy()
 
-    def sense(self, time, accel, attitude):
+    @property
+    def gyro_error(self):
+        return self._x[GBIAS].copy() if self._drone > DRONE else np.zeros(3)
+
+    def attitude(self):
+        """Quaternion of the newest sample."""
+        return self._attitude.copy()
+
+    def sense(self, time, accel, attitude, gyro=None):
         """Buffer a motion sample, replacing corrupt values by the last good ones."""
         last = self._accel
         # A real jump is believed after 5 samples in a row.
@@ -109,9 +128,44 @@ class Estimator:
         else:
             self._accel = np.array(accel, float)
             self._replaced = 0
-        if 0.5 < np.linalg.norm(attitude) < 2:
+        if attitude is None:
+            self._work_out(time, accel, gyro)
+        elif 0.5 < np.linalg.norm(attitude) < 2:
             self._attitude = np.array(attitude, float)
         self._samples.append((time, self._attitude, np.array(accel, float)))
+
+    def _work_out(self, time, accel, gyro):
+        """Attitude from gravity while standing, then from the gyroscope."""
+        if self._drone == DRONE:
+            self._x = np.insert(self._x, DRONE, np.zeros(6))
+            for axis in (0, 1):
+                self._P = np.insert(self._P, [DRONE] * 6, 0.0, axis=axis)
+            new = range(THETA.start, GBIAS.stop)
+            self._P[new, new] = np.square([0.02, 0.02, 0.01, 0.01, 0.01, 0.01])
+            self._drone = GBIAS.stop
+            self._still = -1e-6 * GRAVITY  # level until a sample says otherwise
+            self._gyro = np.zeros(3)
+        if not np.isfinite(gyro).all():
+            gyro = self._gyro
+        if self._still is not None and self._replaced == 0:
+            if self._time is not None and (
+                np.linalg.norm(gyro) > MOVING_RATE
+                or abs(np.linalg.norm(accel) - GRAVITY[2]) > MOVING_FORCE
+            ):
+                self._still = None
+            else:
+                self._still = self._still + accel
+                self._rates, self._count = self._rates + gyro, self._count + 1
+                self._x[GBIAS] = self._rates / self._count
+        if self._still is None:
+            turn = (self._gyro - self._x[GBIAS]) * (time - self._time)
+            rotation = Rotation.from_quat(np.roll(self._attitude, -1)) * Rotation.from_rotvec(turn)
+        else:
+            x, y, z = self._still
+            angles = (self._start_yaw, np.arctan2(x, np.hypot(y, z)), np.arctan2(-y, -z))
+            rotation = Rotation.from_euler("ZYX", angles)
+        self._attitude = np.roll(rotation.as_quat(), 1)
+        self._time, self._gyro = time, np.array(gyro, float)
 
     def attitude_at(self, frame_time):
         """Attitude of the newest sample not after frame_time."""
@@ -144,8 +198,20 @@ class Estimator:
         used = set()
         for offset, yaw, full in sorted(usable, key=lambda s: np.linalg.norm(s[0])):
             self._take(frame_time, offset, yaw, full, used)
+        if self._drone > DRONE:
+            self._turn()
         for index, gate in enumerate(self.gates):
             gate.center = self._x[self._where(index)].copy()
+
+    def _turn(self):
+        """Move the found attitude error into the buffered attitudes."""
+        times, attitudes, accels = zip(*self._samples)
+        turn = Rotation.from_rotvec(self._x[THETA])
+        turned = turn * Rotation.from_quat(np.roll(attitudes, -1, axis=1))
+        attitudes = np.roll(turned.as_quat(), 1, axis=1)
+        self._samples = deque(zip(times, attitudes, accels))
+        self._attitude = attitudes[-1]
+        self._x[THETA] = 0
 
     def _predict(self, rotation, accel, dt):
         x = self._x
@@ -156,9 +222,18 @@ class Estimator:
         step[POSITION, VELOCITY] = dt * np.eye(3)
         step[VELOCITY, ERROR] = -rotation * dt
         step[POSITION, ERROR] = -rotation * dt * dt / 2
+        if self._drone > DRONE:
+            tilted = np.cross(np.eye(3), rotation @ (accel - x[ERROR]))
+            step[VELOCITY, THETA] = -tilted * dt
+            step[POSITION, THETA] = -tilted * dt * dt / 2
+            if self._still is None:
+                step[THETA, GBIAS] = -rotation * dt
         self._P = step @ self._P @ step.T
         self._P[range(3, 6), range(3, 6)] += 0.3**2 * dt
         self._P[range(6, 9), range(6, 9)] += 1e-4 * dt
+        if self._drone > DRONE:
+            self._P[range(9, 12), range(9, 12)] += 1e-5 * dt
+            self._P[range(12, 15), range(12, 15)] += 1e-8 * dt
 
     def _forget(self, frame_time, sightings):
         """Drop gates seen only a few times, and gates missing from where they should show."""
@@ -166,7 +241,7 @@ class Estimator:
             return
         axes = None
         known = any(
-            gate.seen >= 12 and np.linalg.norm(s[0] - (self._x[_gate(i)] - self._x[POSITION])) < 2
+            gate.seen >= 12 and np.linalg.norm(s[0] - (self._x[self._gate(i)] - self._x[POSITION])) < 2
             for i, gate in enumerate(self.gates)
             for s in sightings
         )
@@ -178,14 +253,14 @@ class Estimator:
             forget = (gate.seen < 6 and frame_time - gate.last_seen > 1) or any(
                 other.seen >= 12
                 and other.last_seen > gate.last_seen + 0.3
-                and np.linalg.norm(self._x[_gate(i)] - self._x[_gate(index)]) < 3
+                and np.linalg.norm(self._x[self._gate(i)] - self._x[self._gate(index)]) < 3
                 for i, other in enumerate(self.gates)
             )
             # Only an image that shows a well-known gate can tell that another one is not there.
             if not forget and known:
                 if axes is None:
                     axes = ned_offsets(np.eye(3), self.attitude_at(frame_time))
-                offset = self._x[_gate(index)] - self._x[POSITION]
+                offset = self._x[self._gate(index)] - self._x[POSITION]
                 right, down, forward = axes @ offset
                 if (
                     forward > 2.5
@@ -198,7 +273,7 @@ class Estimator:
                     gate.missed = 0 if there else gate.missed + 1
                     forget = gate.missed >= 6
             if forget:
-                keep = np.delete(np.arange(len(self._x)), _gate(index))
+                keep = np.delete(np.arange(len(self._x)), self._gate(index))
                 self._x = self._x[keep]
                 self._P = self._P[np.ix_(keep, keep)]
                 del self.gates[index]
@@ -208,7 +283,7 @@ class Estimator:
         distance = np.linalg.norm(offset)
         sight = offset / distance
         for index in range(len(self.gates)):
-            nearer = self._x[_gate(index)] - self._x[POSITION]
+            nearer = self._x[self._gate(index)] - self._x[POSITION]
             depth = nearer @ sight
             if 0 < depth < distance - 1 and np.linalg.norm(nearer - depth * sight) < 2.2:
                 return True
@@ -226,6 +301,9 @@ class Estimator:
             H = np.zeros((3, len(self._x)))
             H[:, POSITION] = -np.eye(3)
             H[:, self._where(index)] = np.eye(3)
+            if self._drone > DRONE:
+                H[:, THETA] = np.cross(np.eye(3), offset)
+                residual = residual - H[:, THETA] @ self._x[THETA]
             S = H @ self._P @ H.T + R
             score = residual @ np.linalg.solve(S, residual)
             gap = np.linalg.norm(residual)
@@ -244,8 +322,10 @@ class Estimator:
         if self.layout:
             return
         seen_at = self._x[POSITION] + offset
+        if self._drone > DRONE:  # the tilt found earlier in this image
+            seen_at = seen_at - np.cross(np.eye(3), offset) @ self._x[THETA]
         gaps = [
-            np.linalg.norm(seen_at - self._x[_gate(i)]) for i in range(len(self.gates))
+            np.linalg.norm(seen_at - self._x[self._gate(i)]) for i in range(len(self.gates))
         ]
         nearest = int(np.argmin(gaps)) if gaps else None
         if (
@@ -259,7 +339,7 @@ class Estimator:
             gate.rejected += 1
             used.add(nearest)
             if gate.rejected >= 3 and not gate.passed:
-                self._place(_gate(nearest), offset, R)
+                self._place(self._gate(nearest), offset, R)
                 gate.yaw, gate.yaw_weight = yaw, _yaw_weight(offset, full)
                 gate.last_seen, gate.rejected, gate.seen = (
                     frame_time,
@@ -284,6 +364,9 @@ class Estimator:
         J[where] = 0
         J[where, POSITION] = np.eye(3)
         self._x[where] = self._x[POSITION] + offset
+        if self._drone > DRONE:
+            J[where, THETA] = -np.cross(np.eye(3), offset)
+            self._x[where] += J[where, THETA] @ self._x[THETA]
         self._P = J @ self._P @ J.T
         self._P[where, where] += R
 
@@ -295,6 +378,8 @@ class Estimator:
             own = np.zeros_like(K)
             own[self._where(index)] = K[self._where(index)]
             K = own
+        if self._still is not None:  # standing: the tilt is gravity's
+            K[THETA.start : GBIAS.stop] = 0
         self._x = self._x + K @ residual
         M = np.eye(len(self._x)) - K @ H
         P = M @ self._P @ M.T + K @ R @ K.T
