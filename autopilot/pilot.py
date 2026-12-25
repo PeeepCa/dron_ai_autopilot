@@ -40,9 +40,10 @@ def _turn(angle):
 class VisionPilot:
     """Never reads `exact`: it steers from its own estimate, in a frame that starts at zero."""
 
-    def __init__(self, detector=None, tilt_gain=K_TILT, speed=CRUISE, layout=None):
+    def __init__(self, detector=None, tilt_gain=K_TILT, speed=CRUISE, layout=None,
+                 start_yaw=0.0):
         self.detector = detector if detector is not None else Detector()
-        self.estimator = Estimator(layout or ())
+        self.estimator = Estimator(layout or (), start_yaw)
         self.looked = None  # the last image looked at, as it was taken
         self.found, self.partials = [], []
         self._controller = Controller(Course(np.zeros(3), 0.0, ()), tilt_gain, speed)
@@ -53,12 +54,14 @@ class VisionPilot:
         self._search = 0  # commands without a next gate
 
     def sense(self, obs):
-        self.estimator.sense(obs.time, obs.accel, obs.attitude)
+        self.estimator.sense(obs.time, obs.accel, obs.attitude, obs.gyro)
 
     def step(self, obs) -> Command:
         if obs.frame is not None and obs.frame_time != self._frame_time:
             self._frame_time = obs.frame_time
             self._look(obs.frame)
+        if obs.attitude is None:
+            obs = replace(obs, attitude=self.estimator.attitude())
         position, velocity = self.estimator.now()
         controller = self._controller
         # Only a gate not yet passed can have been forgotten.

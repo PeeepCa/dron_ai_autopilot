@@ -14,15 +14,15 @@ LEVEL = np.array([1.0, 0.0, 0.0, 0.0])
 SPEED, RAMP = 2.0, 3.0
 
 
-def path(time):
+def path(time, ramp=RAMP):
     """Position, velocity and acceleration of a smooth weaving flight from rest."""
-    if time < RAMP:
-        w = np.pi / RAMP
+    if time < ramp:
+        w = np.pi / ramp
         n = SPEED / 2 * (time - np.sin(w * time) / w)
         dn = SPEED / 2 * (1 - np.cos(w * time))
         ddn = SPEED / 2 * w * np.sin(w * time)
     else:
-        n, dn, ddn = SPEED * (time - RAMP / 2), SPEED, 0.0
+        n, dn, ddn = SPEED * (time - ramp / 2), SPEED, 0.0
     position, slope, bend = [n], [1.0], [0.0]
     for amplitude, length in ((2.0, 30.0), (0.5, 25.0)):
         k = 2 * np.pi / length
@@ -424,3 +424,162 @@ def test_the_yaw_seen_from_behind_is_ignored(turned):
     (gate,) = hover.estimator.gates
     assert np.angle(np.exp(1j * (gate.yaw - turned))) == pytest.approx(0.0, abs=0.01)
     assert hover.off(0, (3.0, 0.3, 0.0)) < 0.2  # the place seen still counts
+
+
+# Without an attitude (T68): the drone stands still, then flies the same path, setting off sharply.
+STILL = 1.0  # s
+START_YAW = float(np.arctan2(*path(0.01)[1][1::-1]))
+GYRO_BIAS = np.array([0.008, -0.007, 0.006])  # rad/s
+
+
+def quaternion(rotation):
+    return np.roll(rotation.as_quat(), 1)
+
+
+def turned(attitude):
+    return Rotation.from_quat(np.roll(attitude, -1))
+
+
+def tilt_off(attitude, rotation):
+    """Degrees between the down directions, in body axes, of an attitude and the truth."""
+    a, b = (r.inv().apply((0.0, 0.0, 1.0)) for r in (turned(attitude), rotation))
+    return np.degrees(np.arccos(np.clip(a @ b, -1.0, 1.0)))
+
+
+def truth(time):
+    """Position, attitude and specific force in NED, `time` s after the start."""
+    position, _, acceleration = path(max(0.0, time - STILL), ramp=1.0)
+    velocity = path(max(0.01, time - STILL), ramp=1.0)[1]
+    force = acceleration - GRAVITY
+    return position, attitude_of(velocity, force), force
+
+
+def fly_without_attitude(estimator, seed, seconds=21.0, standing_error=(0.0, 0.0, 0.0)):
+    """Motion samples with sensor errors; gates are sighted with the attitude the estimator has."""
+    rng = np.random.default_rng(seed)
+    gates = course()
+    images = []
+    for step in range(int(round(seconds / DT)) + 1):
+        time = step * DT
+        position, rotation, force = truth(time)
+        rates = (truth(time - DT / 2)[1].inv() * truth(time + DT / 2)[1]).as_rotvec() / DT
+        accel = rotation.inv().apply(force) + rng.normal(0, 0.1, 3)
+        if time < STILL:
+            accel += standing_error
+        estimator.sense(time, accel, None, rates + GYRO_BIAS + rng.normal(0, 0.02, 3))
+        if step % EVERY == 0:
+            sightings = []
+            for gate in gates:
+                full = view(gate, position, quaternion(rotation))
+                if full is None:
+                    continue
+                offset = gate.center - position
+                distance = np.linalg.norm(offset)
+                noise = rng.normal(0, 0.5 * (0.02 + 0.012 * distance), 3)
+                noise += offset / distance * rng.normal(0, 0.5 * (0.03 + 0.004 * distance**2))
+                sightings.append((offset + noise, gate.yaw + rng.normal(0, 0.05), full))
+            images.append((time, rotation, sightings))
+        if step >= LATE and (step - LATE) % EVERY == 0:
+            frame_time, then, sightings = images.pop(0)
+            # What the camera saw, turned into NED by the estimated attitude instead of the true one.
+            error = turned(estimator.attitude_at(frame_time)) * then.inv()
+            estimator.see(frame_time, [
+                (error.apply(offset), yaw + error.as_euler("ZYX")[0], full)
+                for offset, yaw, full in sightings
+            ])
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_finds_a_constant_gyroscope_error(seed):
+    estimator = Estimator(start_yaw=START_YAW)
+    fly_without_attitude(estimator, seed)
+    assert np.abs(estimator.gyro_error - GYRO_BIAS).max() < 0.005, estimator.gyro_error
+    assert tilt_off(estimator.attitude(), truth(21.0)[1]) < 1.0
+    assert np.linalg.norm(estimator.now()[0] - truth(21.0)[0]) < 1.0
+
+
+@pytest.mark.parametrize("sideways", [0.34, -0.34])
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_gate_sightings_correct_a_tilt_error_of_2_degrees(seed, sideways):
+    # An acceleration to the side that is there only while standing: the tilt starts 2 degrees
+    # wrong. The gates are roughly known, as on a competition track.
+    error = (0.0, sideways, 0.0)
+    estimator = Estimator(course(), START_YAW)
+    fly_without_attitude(estimator, seed, seconds=STILL - DT, standing_error=error)
+    assert tilt_off(estimator.attitude(), truth(0.0)[1]) == pytest.approx(2.0, abs=0.2)
+    estimator = Estimator(course(), START_YAW)
+    fly_without_attitude(estimator, seed, standing_error=error)
+    assert tilt_off(estimator.attitude(), truth(21.0)[1]) < 1.0
+
+
+TILTED = Rotation.from_euler("ZYX", (70.0, -6.0, 9.0), degrees=True)
+
+
+def stand(estimator, first, count, rotation=TILTED):
+    """`count` samples of a drone at rest, from step `first` on."""
+    for step in range(first, first + count):
+        estimator.sense(step * DT, rotation.inv().apply(-GRAVITY), None, np.zeros(3))
+
+
+def apart(attitude, rotation):
+    """Degrees between an attitude quaternion and a rotation."""
+    return np.degrees((turned(attitude) * rotation.inv()).magnitude())
+
+
+def test_the_attitude_at_rest_comes_from_gravity_and_the_start_yaw():
+    estimator = Estimator(start_yaw=np.radians(70.0))
+    stand(estimator, 0, 60)
+    estimator.sense(60 * DT, np.full(3, np.nan), None, np.full(3, np.nan))
+    stand(estimator, 61, 60)
+    assert apart(estimator.attitude(), TILTED) < 0.1
+    assert np.allclose(estimator.gyro_error, 0, atol=1e-3)
+    assert np.allclose(estimator.now()[0], 0, atol=0.01)
+    assert np.allclose(estimator.now()[1], 0, atol=0.02)
+
+
+def test_in_motion_the_attitude_follows_the_gyroscope():
+    estimator = Estimator(start_yaw=np.radians(70.0))
+    stand(estimator, 0, 120)
+    rates = np.array([1.0, -0.6, 0.8])
+    rotation = TILTED
+    for step in range(120, 180):
+        rotation = TILTED * Rotation.from_rotvec(rates * (step - 119) * DT)
+        estimator.sense(step * DT, rotation.inv().apply(-GRAVITY), None, rates)
+    assert apart(estimator.attitude(), rotation) < 1.0
+    assert apart(estimator.attitude_at(119 * DT), TILTED) < 1.0
+    # Standing still is over: gravity that now disagrees does not set the tilt again.
+    level = Rotation.from_euler("z", rotation.as_euler("ZYX")[0])
+    for step in range(180, 300):
+        estimator.sense(step * DT, level.inv().apply(-GRAVITY), None, np.zeros(3))
+    assert apart(estimator.attitude(), rotation) < 1.5
+
+
+def test_a_given_attitude_is_the_present_one():
+    estimator = Estimator()
+    attitude = quaternion(TILTED)
+    estimator.sense(0.0, -GRAVITY, LEVEL)
+    estimator.sense(DT, -GRAVITY, attitude)
+    assert np.allclose(estimator.attitude(), attitude)
+
+
+# Position, velocity, accelerometer error and last gate of fly(Estimator(), 0, seconds=8.0).
+BEFORE = [
+    [12.963959854868026, 0.8952616297476944, -0.16015136878846709],
+    [2.1226921391410336, -0.7801434121759919, -0.28697927728244776],
+    [-0.032795319261718435, -0.1408441363018407, -0.16382656850048166],
+    [33.72115939297161, 2.1133635449255603, -0.7016073724241708],
+]
+
+
+def test_with_an_attitude_the_results_are_as_before():
+    # Figures from before T68. A gyroscope reading beside the attitude changes nothing.
+    class Gyro(Estimator):
+        def sense(self, time, accel, attitude):
+            super().sense(time, accel, attitude, np.array([0.5, -0.4, 0.3]))
+
+    estimator = Gyro()
+    fly(estimator, 0, seconds=8.0)
+    position, velocity = estimator.now()
+    got = [position, velocity, estimator.accel_error, estimator.gates[-1].center]
+    np.testing.assert_allclose(got, BEFORE, rtol=0, atol=1e-9)
+    assert np.allclose(estimator.gyro_error, 0)
