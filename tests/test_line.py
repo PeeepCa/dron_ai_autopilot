@@ -403,6 +403,34 @@ def test_gates_that_appear_just_before_the_one_flown_to_cause_no_loops():
     assert tracker.finished
 
 
+@pytest.mark.parametrize("north, east, right, moves", [
+    (12.47, -2.5, 0.07, 0.53), (12.56, 2.49, -0.13, 0.26), (12.68, -2.57, -0.06, 0.61)])
+def test_a_line_corrected_towards_a_frame_is_replaced(north, east, right, moves):
+    # Beside the first gate, which is found 0.4 m nearer to the drone on its way round.
+    start = np.array([north, east, -2.0])
+    true = Course(start, 0.0, row((12, 0), (24, 0)))
+    controller = line.LineController(
+        Course(start, 0.0, row((12.4, right), (24.4, right))), speed=10.0)
+
+    def move(obs):
+        if obs.time >= moves:
+            controller.gates = true.gates
+
+    steps = 0
+    for obs, _, tracker in fly(true, controller, 15.0, before_step=move):
+        if (controller.curve and controller.target == 0 and controller.curve[2] > 0.2
+                and obs.time > moves + 0.05):
+            (p, v), left = controller.ref, controller.curve[2]
+            q = curve(p, v, true.gates[0].center, controller.end_velocity, left)[0]
+            offset = np.abs(q - true.gates[0].center)
+            far = offset[:, 1:].max(axis=1)[offset[:, 0] < 0.35]
+            steps += ((far > 0.5) & (far < 1.85)).any()
+        if tracker.finished:
+            break
+    assert tracker.finished
+    assert steps <= 12, f"{steps / 120:.2f} s on a line that is too near to the frame"
+
+
 def seen(t, position, velocity):
     return Observation(t, np.zeros(3), np.array([0.0, 0.0, -9.81]), np.array([1.0, 0, 0, 0]),
                        exact=ExactState(np.array(position, float), np.array(velocity, float)))

@@ -310,7 +310,7 @@ class LineController(Controller):
                       complete=self.complete or len(self.gates) > self.target + HORIZON)
         self.age = 0.0
         # So near a gate a line that also fits the gate after may first fly a loop.
-        loop = self.curve is not None and not bad and result and result.times[0] > left + LOOP
+        loop = self.curve is not None and not (bad or near) and result and result.times[0] > left + LOOP
         if result is None or loop:
             self.wait = RETRY
             if self.curve is None:
