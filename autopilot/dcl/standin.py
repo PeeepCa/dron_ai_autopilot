@@ -30,7 +30,6 @@ from autopilot.types import Command
 
 FRAME_STEPS = 4
 HEARTBEAT_STEPS = 30
-SILENCE_LIMIT = 60.0  # s without a command that ends a race
 
 
 class _Udp:
@@ -139,7 +138,7 @@ def race(seed, host, mavlink_port, vision_port, track=None, look=None, attitude=
 
     command = reason = frame_time = None
     commands, heartbeats = [], []
-    frames = steps = heard = 0
+    frames = steps = 0
     late = 0.0
     obs = link.observe()
     with ThreadPoolExecutor(1) as pool:  # drawing must not hold up the physics
@@ -151,7 +150,7 @@ def race(seed, host, mavlink_port, vision_port, track=None, look=None, attitude=
             steps += 1
             received = _receive(telemetry, heartbeats, commands)
             if received:
-                command, heard = received, steps
+                command = received
             if command:
                 before = obs.exact.position
                 obs = link.step(command)
@@ -160,8 +159,6 @@ def race(seed, host, mavlink_port, vision_port, track=None, look=None, attitude=
                 true = obs
             else:  # on the ground the specific force is gravity's
                 true = replace(obs, accel=np.array([0.0, 0.0, -9.81]))
-            if not reason and (steps - heard) * DT >= SILENCE_LIMIT:
-                reason = "no command"
             image = None
             if steps % FRAME_STEPS == 0:
                 gates = () if sensors.gates_hidden(obs.time) else course.gates
