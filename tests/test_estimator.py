@@ -583,3 +583,41 @@ def test_with_an_attitude_the_results_are_as_before():
     got = [position, velocity, estimator.accel_error, estimator.gates[-1].center]
     np.testing.assert_allclose(got, BEFORE, rtol=0, atol=1e-9)
     assert np.allclose(estimator.gyro_error, 0)
+
+
+@pytest.mark.parametrize("seed", [2, 5, 8])
+def test_a_second_of_standing_still_gives_the_gyroscope_error(seed):
+    rng = np.random.default_rng(seed)
+    error = np.array([0.01, -0.01, 0.01])
+    accel_error = rng.uniform(-0.2, 0.2, 3)
+    estimator = Estimator(start_yaw=np.radians(70.0))
+    at_rest = TILTED.inv().apply(-GRAVITY) + accel_error
+    for step in range(int(round(STILL / DT))):
+        estimator.sense(step * DT, at_rest + rng.normal(0, 0.3, 3), None,
+                        error + rng.normal(0, 0.02, 3))
+        position, velocity = estimator.now()
+        # At most what 0.2 m/s^2 per axis of accelerometer error does in 1 s.
+        assert np.linalg.norm(position) < 0.2 and np.linalg.norm(velocity) < 0.35
+    assert np.abs(estimator.gyro_error - error).max() < 0.004, estimator.gyro_error
+
+
+def test_a_gate_placed_after_a_nearer_one_uses_the_tilt_just_found():
+    estimator = Estimator()
+    near = [np.array([5.0, 0.0, 0.0]), np.array([11.0, 5.0, 0.0])]
+    far = np.array([22.0, -5.0, 0.0])
+    stand(estimator, 0, 120, rotation=Rotation.identity())
+    estimator.sense(120 * DT, -GRAVITY, None, np.array([0.3, 0.0, 0.0]))  # no longer standing
+    for step in range(121, 481):
+        estimator.sense(step * DT, -GRAVITY, None, np.zeros(3))
+        if step % 4 == 0 and step <= 180:
+            estimator.see(step * DT, [(offset, 0.0, True) for offset in near])
+    estimator.see(479 * DT, [])
+    estimator.sense(481 * DT, -GRAVITY, None, np.zeros(3))
+    before = turned(estimator.attitude())
+    # The near gates show as with a tilt 2 degrees off; the far one is new.
+    off = Rotation.from_euler("y", 2.0, degrees=True)
+    estimator.see(481 * DT, [(off.apply(o), 0.0, True) for o in near] + [(far, 0.0, True)])
+    turn = turned(estimator.attitude()) * before.inv()
+    assert len(estimator.gates) == 3 and turn.magnitude() > np.radians(0.5)
+    placed = estimator.gates[-1].center - estimator.now()[0]
+    np.testing.assert_allclose(placed, turn.apply(far), atol=0.05)

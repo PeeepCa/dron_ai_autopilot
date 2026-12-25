@@ -147,7 +147,7 @@ class VisionPilot:
                 and abs(_turn(gate.yaw - bearing)) < np.radians(50)
             ):
                 # The present choice is kept unless another is 1.5 m nearer.
-                extra = 4 * weak + (0 if gate is current else 1.5)
+                extra = 4 * weak + 4 * (stale and gate.seen < 12) + (0 if gate is current else 1.5)
                 candidates.append((length + extra, gate))
         if candidates:
             best = min(candidates, key=lambda c: c[0])[1]
