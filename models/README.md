@@ -35,7 +35,7 @@ We wanted at least 88% on the real test flights. The `red` scenes now have the b
 |---|---|---|---|---|---|
 | Model before (batch 7) | new | 1/4 | 96.66% | 99.43% (no track line) | 88.7% |
 | 1 | new | 1/4 | 97.49% | 99.73% | 86.0% |
-| 2 | new | 1/6 | 97.21% | 98.38% | 84.2% |
+| 2 (red share changed by hand, not committed) | new | 1/6 | 97.21% | 98.38% | 84.2% |
 | **3 (this one)** | run 1 | 1/4 | 97.49% | 99.73% | 89.0% |
 
 Run 3 was picked because of its real share, so its 89.0% is a little flattering. With 335 gates, differences of 2 or 3 points can also be chance. Only run 3 was evaluated on the final images.

@@ -162,7 +162,8 @@ def main(argv=None):
     net = Net().to(device, memory_format=torch.channels_last)
     optimizer = torch.optim.AdamW(net.parameters(), LEARNING_RATE, weight_decay=1e-4)
 
-    export(net, args.out)
+    if not args.resume:  # it may be the same file
+        export(net, args.out)
 
     losses, shown, start = [], 0, None
     for batch in loader(args.seed, args.batch, device, args.real):
