@@ -1,5 +1,6 @@
 """Flies by vision: images and motion samples in, the present Controller's commands out."""
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import cv2
@@ -41,7 +42,8 @@ class VisionPilot:
     """Never reads `exact`: it steers from its own estimate, in a frame that starts at zero."""
 
     def __init__(self, detector=None, tilt_gain=K_TILT, speed=CRUISE, layout=None,
-                 start_yaw=0.0):
+                 start_yaw=0.0, background=False):
+        """With `background`, the detector works in a thread and `step` does not wait for it."""
         self.detector = detector if detector is not None else Detector()
         self.estimator = Estimator(layout or (), start_yaw)
         self.looked = None  # the last image looked at, as it was taken
@@ -50,16 +52,32 @@ class VisionPilot:
         self._speed = speed
         self._route = []  # the passed gates, then the one flown to
         self._hold = None  # stand-in gate behind the start, to stay there
-        self._frame_time = None
+        self._frame_time = None  # of the image looked at
+        self._arrived = None  # time of the newest image
+        self._waiting = None  # (image, time), not yet handed to the detector
+        self._job = None  # (answer to come, image, time)
+        self._thread = ThreadPoolExecutor(1) if background else None
         self._search = 0  # commands without a next gate
 
     def sense(self, obs):
         self.estimator.sense(obs.time, obs.accel, obs.attitude, obs.gyro)
 
     def step(self, obs) -> Command:
-        if obs.frame is not None and obs.frame_time != self._frame_time:
-            self._frame_time = obs.frame_time
-            self._look(obs.frame)
+        if obs.frame is not None and obs.frame_time != self._arrived:
+            self._arrived = obs.frame_time
+            self._waiting = obs.frame, obs.frame_time
+        if self._job is not None and self._job[0].done():
+            answer, frame, time = self._job
+            self._job = None
+            self._use(frame, time, answer.result())
+        if self._job is None and self._waiting is not None:
+            frame, time = self._waiting
+            self._waiting = None
+            attitude = self.estimator.attitude_at(time)
+            if self._thread is None:
+                self._use(frame, time, self._look(frame, attitude))
+            else:
+                self._job = self._thread.submit(self._look, frame, attitude), frame, time
         if obs.attitude is None:
             obs = replace(obs, attitude=self.estimator.attitude())
         position, velocity = self.estimator.now()
@@ -88,10 +106,8 @@ class VisionPilot:
             command = self._look_around(command)
         return command
 
-    def _look(self, frame):
-        """Feed the estimator with the gates of a new image."""
-        self.looked = frame
-        attitude = self.estimator.attitude_at(self._frame_time)
+    def _look(self, frame, attitude):
+        """The gates of an image; touches neither the estimator nor the pilot."""
         frame, back = _levelled(frame, attitude)
         raw = self.detector.raw(frame)
         found = decode(raw)
@@ -99,13 +115,19 @@ class VisionPilot:
         def banked(pixels):
             return pixels @ back[:, :2].T + back[:, 2]
 
-        self.found = [Detection(banked(d.corners), d.score) for d in found]
-        self.partials = [(names, banked(points), banked(centre))
-                         for names, points, centre in partial(raw, found)]
-        full = ((locate(d.corners, attitude), True) for d in self.found)
-        cut = ((locate_partial(*p, attitude), False) for p in self.partials)
+        partials = [(names, banked(points), banked(centre))
+                    for names, points, centre in partial(raw, found)]
+        found = [Detection(banked(d.corners), d.score) for d in found]
+        full = ((locate(d.corners, attitude), True) for d in found)
+        cut = ((locate_partial(*p, attitude), False) for p in partials)
         sightings = [(*pose, whole) for pose, whole in (*full, *cut) if pose is not None]
-        self.estimator.see(self._frame_time, sightings)
+        return found, partials, sightings
+
+    def _use(self, frame, time, answer):
+        """Feed the estimator with the gates of the image taken at `time`."""
+        self.found, self.partials, sightings = answer
+        self.looked, self._frame_time = frame, time
+        self.estimator.see(time, sightings)
 
     def _choose(self, position, attitude):
         """Take the nearest likely gate as the next one (D48)."""
