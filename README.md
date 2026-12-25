@@ -96,7 +96,7 @@ The vision race adds these errors. The official documents give no figures, so **
 - Pictures arrive 67 ms late. They have patterned backgrounds (in [real places](#real-places), the scan; with `--look red`, a dark world with red gates and a blue track line), random gate colours, blur, noise, changing brightness and JPEG compression.
 - For 1 s, starting 3 to 20 s into the race, no gate is visible.
 
-With `--no-attitude` the pilot gets no attitude. The drone first stands still for 1 s. The pilot finds its tilt from gravity, then follows its turning with the gyro and corrects it with the gates it sees. It knows which way it faces at the start. This needs `--vision` and does not work with `--place`. **Measured on a 4-core Linux PC** at 6 m/s: 99 of 100 races finished, in 20.0 s on average.
+With `--no-attitude` the pilot gets no attitude. The drone first stands still for 1 s. The pilot finds its tilt from gravity, then follows its turning with the gyro and corrects it with the gates it sees. It knows which way it faces at the start. This needs `--vision` and does not work with `--place`. **Measured on a 4-core Linux PC** at 6 m/s with the detector of 2026-12-24: 99 of 100 races finished, in 20.0 s on average. At 8 m/s with the new detector: 39 of 40, in 17.0 s.
 
 Pictures that are steeply rolled (more than about 34 degrees) are turned upright before the detector sees them.
 
@@ -120,8 +120,8 @@ Details: [specs/fly-by-vision.md](specs/fly-by-vision.md).
 
 ## Fast flight and GPU
 
-- `--speed V` sets the top speed, from 2 to 8 m/s. In `autopilot.race` it needs `--vision`. The drone may tilt more at higher speeds (up to 55 degrees at 8 m/s). Pictures are also blurred by the drone's own turning, for an exposure time of 10 ms (**our assumption**). Without `--speed`, the speed is 4 m/s and this blur is off.
-- `--gpu` runs the detector with CUDA. In `autopilot.race` it needs `--vision`. It needs the extra `gpu` and Python 3.11 or newer, on Linux. If CUDA cannot be used, the program stops with an error. It was tried only on the Jetson.
+- `--speed V` sets the top speed, from 2 to 8 m/s. It needs `--vision`, except in `autopilot.dcl.race`, which always flies by vision and does not check the range. The drone may tilt more at higher speeds (up to 55 degrees at 8 m/s). Pictures are also blurred by the drone's own turning, for an exposure time of 10 ms (**our assumption**). Without `--speed`, the speed is 4 m/s and this blur is off; in `autopilot.dcl.race` it is always on.
+- `--gpu` runs the detector with CUDA. It needs `--vision`, except in `autopilot.dcl.race`. It needs the extra `gpu` and Python 3.11 or newer, on Linux. If CUDA cannot be used, the program stops with an error. It was tried only on the Jetson.
 - Both options work with `autopilot.race`, `autopilot.fc.race` and `autopilot.dcl.race`. The video has `--speed` only.
 
 **Measured on a 4-core Linux PC** with `uv run python -m autopilot.race --vision --speed 8 --seeds 100` and the new detector: **98 of 100 races finished**, 17.1 s on average.
@@ -216,7 +216,7 @@ uv run python -m autopilot.dcl.race --no-attitude --track california --look red 
 - Its thrust at hover and how it reacts to body rates.
 - That round 2 of 2026 sent no attitude. The specification lists the message; only two teams wrote that it was missing.
 - That the drone stands still before the start and that its heading there is known. Both are our assumptions.
-- Speed on the Jetson: these figures are from a PC.
+- More on the Jetson: only five random courses at 6 m/s with attitude messages were flown there. 8 m/s, the tracks and `--no-attitude` were not.
 
 Details: [specs/official-interface.md](specs/official-interface.md).
 
@@ -304,9 +304,9 @@ It finds the four inner corners of each gate in one picture. From the corners an
 
 - `--detect` draws the found corners, distance and score on the video.
 - **Evaluate** tests `models/gates.onnx` on generated pictures and exits 0 only if all limits hold. `--model FILE` tests another model. `--start 100000` uses other pictures, for tuning. `--real data/real` also tests on the real test flights.
-- **Train** makes new pictures while it runs. `--real data/real` adds real ones; make that folder first (see [Real images](#real-images)) or leave the option out. It uses the GPU if there is one. **`--out` is overwritten at once with an untrained network, so always train to a new file name.** `--resume MODEL` goes on from a trained model instead of starting new.
+- **Train** makes new pictures while it runs. `--real data/real` adds real ones; make that folder first (see [Real images](#real-images)) or leave the option out. It uses the GPU if there is one. **`--out` is overwritten at once with an untrained network, so always train to a new file name.** `--resume MODEL` goes on from a trained model instead of starting new; then `--out` is first written after some minutes.
 
-The new detector is trained on the Jetson with real images, both gate looks and the track line. On 500 generated test images it finds 96.67% of the gates 3 to 10 m away, and 98.98% with the red look. On 1797 real images from 3 flights not used in training it finds 89.0%.
+The new detector is trained on the Jetson with real images, both gate looks and the track line. On 500 generated test images it finds 96.67% of the gates 3 to 10 m away, and 98.98% with the red look. On 1797 real images from 3 flights not used in training it finds 89.0%; it was chosen from three runs for this share, so the figure is a little flattering.
 
 The model of 2026-12-24, trained without the track line, found 96.67% of the generated gates 3 to 10 m away (100% with the red look) and 88.7% of the real ones. **The real test flights are in the same hall, with the same gate design, as the training flights. Nothing is known about other gates.** All figures: [models/README.md](models/README.md).
 
