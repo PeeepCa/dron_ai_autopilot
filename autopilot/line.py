@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-SIDEWAYS, DOWN, UP = 0.4, 5.0, 12.0
+DROP, DOWN, UP = 0.4, 5.0, 12.0
 INNER, OUTER, NEAR = 0.4, 1.95, 0.45
 MIN_SPEED, BLIND_SPEED = 2.0, 7.0
 ANGLES = np.radians([-40, -20, 0, 20, 40])
@@ -75,7 +75,7 @@ def _clear(offset, v0, v1, time, frames, speed):
     fastest = np.sqrt((w * w).sum(-1).max(-1)) / time
     # No point of the curve is farther than this from a sample.
     gap = (fastest * time / (2 * (len(S) - 1)))[:, None]
-    ok = (fastest <= speed + 1e-4) & (q[..., 2].max(-1) <= max(0.0, offset[2]) + SIDEWAYS)
+    ok = (fastest <= speed + 1e-4) & (q[..., 2].max(-1) <= max(0.0, offset[2]) + DROP)
     for centre, cos, sin in frames:
         x, y, z = (q[..., i] - centre[i] for i in range(3))
         far = np.maximum(np.abs(y * cos - x * sin), np.abs(z))
