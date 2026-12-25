@@ -1,5 +1,7 @@
 import dataclasses
+import threading
 from collections import deque
+from time import monotonic, sleep
 
 import numpy as np
 import pytest
@@ -448,13 +450,127 @@ BEFORE = [
 ]
 
 
-def test_with_an_attitude_the_commands_are_as_before():
+@pytest.mark.parametrize("options", [{}, {"background": False}])
+def test_with_an_attitude_the_commands_are_as_before(options):
     # Figures from before T68.
     gate = Gate(np.array([9.0, 1.5, -2.5]), 0.2)
-    flight = Flight(START, 0.0, [gate], start_yaw=1.0)  # unused when attitudes are given
+    flight = Flight(START, 0.0, [gate], start_yaw=1.0, **options)  # unused when attitudes are given
     commands = []
     while flight.obs.time < 1.5:
         flight.step()
         if flight.link.steps % 60 == 0:
             commands.append((flight.command.thrust, *flight.command.body_rates))
     np.testing.assert_allclose(commands, BEFORE, rtol=0, atol=1e-9)
+
+
+class Held(StandIn):
+    """A detector that answers an image only when the test lets it."""
+
+    def __init__(self):
+        super().__init__()
+        self.asked = []  # numbers of the pictures, in the order they were asked about
+        self.go = threading.Semaphore(0)
+        self.gave_up = False  # an answer was waited for in vain: something was held up
+
+    def raw(self, frame):
+        self.asked.append(int(frame[0, 0, 0]) * 256 + int(frame[0, 0, 1]))
+        if not self.go.acquire(timeout=5):
+            self.gave_up = True
+        return super().raw(frame)
+
+
+@pytest.fixture
+def held():
+    detector = Held()
+    yield detector
+    detector.go.release(1000)  # no thread is left waiting
+
+
+def picture_at(camera, time, gates, yaw=0.0):
+    """An observation of a drone at rest at START with a new image of `gates`."""
+    attitude = np.array([np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)])
+    return dataclasses.replace(
+        RotorpyLink(START, 0.0).observe(), time=time, attitude=attitude, exact=None,
+        accel=np.array([0.0, 0.0, -9.81]), frame=camera.picture(gates, START, attitude),
+        frame_time=time)
+
+
+def step_until(pilot, obs, done):
+    """Step until `done()`; returns the command of the step that got there."""
+    deadline = monotonic() + 10
+    while True:
+        command = pilot.step(obs)
+        if done():
+            return command
+        assert monotonic() < deadline, "the detector's answer was never used"
+        sleep(0.001)
+
+
+def test_a_slow_detector_holds_up_no_step_and_only_the_newest_image_waits(held):
+    pilot = VisionPilot(held, background=True)
+    whole = Gate(np.array([8.0, 0.0, -2.0]), 0.0)
+    cut = Gate(np.array([5.0, 5.0, -2.5]), 0.0)  # its right side is out of the image
+    seen = []
+    for k in range(4):
+        seen.append(picture_at(held, k / 30, (whole,) if k < 3 else (whole, cut)))
+        pilot.sense(seen[k])
+        command = pilot.step(seen[k])
+        assert np.isfinite(command.body_rates).all()
+    assert not held.gave_up, "step waited for the detector"
+    assert pilot.looked is None and pilot.found == [] and pilot.partials == []
+    assert pilot.estimator.gates == []
+
+    held.go.release()
+    step_until(pilot, seen[3], lambda: pilot.looked is not None)
+    # What it holds belongs to the first image, although newer ones have arrived.
+    assert pilot.looked is seen[0].frame
+    assert len(pilot.found) == 1 and pilot.partials == []
+
+    held.go.release()
+    step_until(pilot, seen[3], lambda: pilot.looked is seen[3].frame)
+    assert held.asked == [0, 3]
+    assert len(pilot.found) == 1 and len(pilot.partials) == 1
+    assert max(gate.last_seen for gate in pilot.estimator.gates) == seen[3].frame_time
+    assert not held.gave_up
+
+
+def test_a_late_answer_is_used_with_the_time_and_attitude_of_its_image(held):
+    pilot = VisionPilot(held, background=True)
+    gate = Gate(np.array([8.0, 0.0, -2.0]), 0.0)
+    first = picture_at(held, 0.0, (gate,))
+    pilot.sense(first)
+    pilot.step(first)
+    # The drone turns by 30 degrees while the detector works.
+    for k in range(1, 7):
+        obs = dataclasses.replace(picture_at(held, k / 30, (), np.radians(30)),
+                                  frame=first.frame, frame_time=first.frame_time)
+        pilot.sense(obs)
+        pilot.step(obs)
+    held.go.release()
+    step_until(pilot, obs, lambda: pilot.looked is not None)
+    known, = pilot.estimator.gates
+    assert np.linalg.norm(known.center - (gate.center - START)) < 0.3, known.center
+    assert known.last_seen == first.frame_time
+    assert not held.gave_up
+
+
+def test_the_command_of_the_step_that_gets_the_answer_already_uses_it(held):
+    # The gate stands 1.5 m beside its place in the layout.
+    layout = (Gate(np.array([9.0, 0.0, 0.0]), 0.0),)
+    moved = Gate(np.array([9.0, 1.5, -2.0]), 0.0)
+    pilot = VisionPilot(held, layout=layout, background=True)
+    plain_camera = StandIn()
+    plain = VisionPilot(plain_camera, layout=layout)
+    first = picture_at(held, 0.0, (moved,))
+    plain_first = picture_at(plain_camera, 0.0, (moved,))
+    # No time passes between the steps, so only the answer can change the command.
+    pilot.sense(first)
+    unaided = pilot.step(first)
+    held.go.release()
+    command = step_until(pilot, first, lambda: pilot.looked is not None)
+    plain.sense(plain_first)
+    expected = plain.step(plain_first)
+    assert command != unaided
+    assert command.thrust == pytest.approx(expected.thrust, abs=1e-9)
+    np.testing.assert_allclose(command.body_rates, expected.body_rates, rtol=0, atol=1e-9)
+    assert not held.gave_up
