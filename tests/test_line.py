@@ -518,7 +518,8 @@ def test_without_a_plan_it_goes_on_towards_the_gate(monkeypatch, from_north):
     ((5.3, 8.4, 0.1), ((-1.0, -1.6, -2.1, 58), (2.0, 7.1, -2.0, 73), (9.7, 12.6, -2.0, 34)))])
 def test_past_a_gate_at_speed_it_turns_harder_when_no_quick_line_fits(velocity, places):
     controller = line.LineController(
-        Course(START, 0.0, tuple(gate(*place) for place in places)), speed=10.0)
+        Course(START, 0.0, tuple(gate(*place, np.radians(yaw)) for *place, yaw in places)),
+        speed=10.0)
     controller.complete = False
     controller.next_gate = controller.target = 1
     place, velocity = np.array([0.0, 0.0, -2.0]), np.array(velocity)
