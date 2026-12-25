@@ -17,6 +17,7 @@ from autopilot.vision.pose import locate
 
 
 ROLL_SEEN = 0.6  # rad, the steepest roll among the detector's training images
+BLIND = 0.7  # s without sight of a near gate, then slower
 
 
 def _levelled(frame, attitude):
@@ -45,6 +46,7 @@ class VisionPilot:
         self.looked = None  # the last image looked at, as it was taken
         self.found, self.partials = [], []
         self._controller = Controller(Course(np.zeros(3), 0.0, ()), tilt_gain, speed)
+        self._speed = speed
         self._route = []  # the passed gates, then the one flown to
         self._hold = None  # stand-in gate behind the start, to stay there
         self._frame_time = None
@@ -62,6 +64,13 @@ class VisionPilot:
         # Only a gate not yet passed can have been forgotten.
         self._route = [gate for gate in self._route if gate in self.estimator.gates]
         self._choose(position, obs.attitude)
+
+        controller.speed = self._speed
+        if controller.next_gate < len(self._route):
+            gate = self._route[controller.next_gate]
+            unseen = self._frame_time - gate.last_seen
+            if unseen > BLIND and np.linalg.norm(gate.center - position) < 7:
+                controller.speed = min(self._speed, CRUISE)
 
         controller.gates = tuple(Gate(g.center, g.yaw) for g in self._route) or (self._hold,)
         if not self._route:
@@ -115,10 +124,12 @@ class VisionPilot:
 
         candidates = []
         for gate in self.estimator.gates:
+            stale = self._frame_time - gate.last_seen > 1.5
+            weak = gate.seen < 12 or (stale and gate.seen < 15)
             if (
                 gate in passed
-                or gate.seen < 12
-                or (self._frame_time - gate.last_seen > 1.5 and gate.seen < 15)
+                or gate.seen < 8
+                or (weak and not passed)
                 or any(np.linalg.norm(gate.center - p.center) < 4 for p in passed)
             ):
                 continue
@@ -130,7 +141,8 @@ class VisionPilot:
                 and abs(_turn(gate.yaw - bearing)) < np.radians(50)
             ):
                 # The present choice is kept unless another is 1.5 m nearer.
-                candidates.append((length + (0 if gate is current else 1.5), gate))
+                extra = 4 * weak + (0 if gate is current else 1.5)
+                candidates.append((length + extra, gate))
         if candidates:
             best = min(candidates, key=lambda c: c[0])[1]
             if best is not current:

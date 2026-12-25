@@ -230,3 +230,109 @@ def test_finds_a_gate_while_banked_as_steeply_as_at_top_speed(roll):
     # The estimator's frame starts at the drone.
     centres = [known.center for known in pilot.estimator.gates]
     assert len(centres) == 1 and np.linalg.norm(centres[0] - (gate.center - START)) < 0.5, centres
+
+
+class Rails:
+    """A level drone moved along the x axis whatever the pilot commands, one image per step."""
+
+    def __init__(self, **options):
+        self.camera = StandIn()
+        self.pilot = VisionPilot(self.camera, **options)
+        self.at_rest = RotorpyLink(START, 0.0).observe()
+        self.steps = 0
+        self.x = self.speed = 0.0
+
+    def run(self, count, gates=(), accel=0.0):
+        """`count` steps of 1/30 s, with images that show `gates`."""
+        for _ in range(count):
+            time = self.steps / 30
+            position = START + (self.x, 0.0, 0.0)
+            obs = dataclasses.replace(
+                self.at_rest, time=time, accel=np.array([accel, 0.0, -9.81]), exact=None,
+                frame=self.camera.picture(gates, position, self.at_rest.attitude), frame_time=time)
+            self.pilot.sense(obs)
+            self.pilot.step(obs)
+            self.x += self.speed / 30 + accel / 1800
+            self.speed += accel / 30
+            self.steps += 1
+
+    def pass_gate(self):
+        """See a gate 9 m ahead and fly to 2 m behind it."""
+        gate = Gate(np.array([9.0, 0.0, -2.0]), 0.0)
+        self.run(60, (gate,), 2.75)
+        self.run(60, (gate,), -2.75)
+        assert self.known(gate).passed
+
+    def known(self, gate):
+        """What the pilot remembers of a gate."""
+        near = [k for k in self.pilot.estimator.gates if np.linalg.norm(k.center - (gate.center - START)) < 1]
+        assert len(near) == 1, f"{len(near)} gates remembered at {gate.center}"
+        return near[0]
+
+    def flies_to(self, gate):
+        flown = self.pilot._controller.gates[-1].center
+        return np.linalg.norm(flown - (gate.center - START)) < 1
+
+
+# 9 and 18 m past the gate at 9 m that Rails.pass_gate flies through.
+NEXT = Gate(np.array([18.0, -2.0, -2.0]), 0.0)
+BEYOND = Gate(np.array([27.0, 4.0, -2.0]), 0.0)
+
+
+@pytest.mark.parametrize("times, unseen", [(8, 0), (13, 60)])
+def test_a_briefly_seen_next_gate_is_not_skipped_for_a_farther_one(times, unseen):
+    rails = Rails()
+    rails.pass_gate()
+    rails.run(40 - times, (BEYOND,))
+    rails.run(times, (NEXT, BEYOND))
+    rails.run(unseen)  # images that show no gate
+    assert rails.known(NEXT).seen == times and rails.known(BEYOND).seen == 40
+    assert rails.flies_to(NEXT)
+
+
+def test_a_briefly_seen_gate_is_not_the_first_one_chosen():
+    rails = Rails()
+    gate = Gate(np.array([9.0, 0.0, -2.0]), 0.0)
+    rails.run(8, (gate,))
+    assert rails.known(gate).seen == 8
+    assert not rails.flies_to(gate)
+
+
+def test_a_briefly_seen_gate_counts_as_farther_than_it_is():
+    weak = Gate(np.array([19.0, -2.0, -2.0]), 0.0)  # 10 m past the passed gate
+    well_known = Gate(np.array([21.0, 3.0, -2.0]), 0.0)  # 12 m past it
+    rails = Rails()
+    rails.pass_gate()
+    rails.run(32, (well_known,))
+    rails.run(8, (weak, well_known))
+    assert rails.known(weak).seen == 8 and rails.known(well_known).seen == 40
+    assert rails.flies_to(well_known)
+
+
+def test_a_gate_seen_seven_times_is_not_chosen():
+    rails = Rails()  # false gates are seen up to 6 times (seed 1057 at 8 m/s)
+    rails.pass_gate()
+    rails.run(7, (NEXT,))
+    assert rails.known(NEXT).seen == 7
+    assert not rails.flies_to(NEXT)
+
+
+def test_a_near_gate_out_of_sight_is_approached_slowly():
+    rails = Rails(speed=8.0)
+    gate = Gate(np.array([6.0, 0.0, -2.0]), 0.0)
+    rails.run(20, (gate,))
+    assert rails.flies_to(gate) and rails.pilot._controller.speed == 8.0
+    rails.run(15)  # images that show no gate, 0.5 s
+    assert rails.pilot._controller.speed == 8.0
+    rails.run(15)
+    assert rails.flies_to(gate) and rails.pilot._controller.speed <= 4.0
+    rails.run(3, (gate,))
+    assert rails.pilot._controller.speed == 8.0
+
+
+def test_a_far_gate_out_of_sight_is_approached_at_full_speed():
+    rails = Rails(speed=8.0)
+    gate = Gate(np.array([9.0, 0.0, -2.0]), 0.0)
+    rails.run(20, (gate,))
+    rails.run(60)
+    assert rails.flies_to(gate) and rails.pilot._controller.speed == 8.0
