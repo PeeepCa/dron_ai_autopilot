@@ -319,6 +319,43 @@ def test_a_gate_that_moves_during_the_approach_is_still_passed(side):
     assert abs(crossing[1] - side) < 0.3, crossing
 
 
+def test_at_12_m_per_s_the_drone_stays_close_to_the_line():
+    # The first legs of the qualifier: a turn, and 5 m down on 23 m.
+    course = tracks.track("qualifier1", 1008)[1]
+    controller = line.LineController(course, speed=12.0)
+    beside = []
+    for obs, _, tracker in fly(course, controller, 8.0, link=race._link(1008, course)):
+        if tracker.next_gate == 3:
+            break
+        if controller.ref is not None:
+            p, v = controller.ref
+            offset = obs.exact.position - p
+            along = v / max(np.linalg.norm(v), 1.0)
+            beside.append(np.linalg.norm(offset - offset @ along * along))
+    assert tracker.next_gate == 3
+    assert np.percentile(beside, 95) < 0.2, np.percentile(beside, [50, 95, 100])
+
+
+@pytest.mark.parametrize("shift", [0.4, -0.4])
+def test_gates_that_move_along_the_flight_change_the_time_not_the_speed(shift):
+    places = (12, 27, 42)
+    controller = line.LineController(Course(START, 0.0, row(*((x, 0) for x in places))), speed=10.0)
+    true = Course(START, 0.0, row(*((x + shift, 0) for x in places)))
+
+    def move(obs):
+        if obs.exact.position[0] > 20:
+            controller.gates = true.gates
+
+    speeds = []
+    for obs, _, tracker in fly(true, controller, 10.0, before_step=move):
+        if 19 < obs.exact.position[0] < 27:
+            speeds.append(obs.exact.velocity[0])
+        if tracker.finished:
+            break
+    assert tracker.finished
+    assert max(speeds) - min(speeds) < 0.4, (min(speeds), max(speeds))
+
+
 def test_gates_that_appear_during_the_flight_are_flown_without_stopping():
     course = random_course(1000)
     course = Course(course.start, course.start_yaw, course.gates[:5])
