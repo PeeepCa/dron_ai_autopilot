@@ -249,12 +249,14 @@ if slow := float(sys.argv.pop(1)):
 standin.main()
 """
 
-SLOW = 0.15  # s more per image, several times the 33 ms between two
+SLOW = 0.15  # s per image, several times the 33 ms between two
 
 
 def slow_draw(seconds, *view):
-    time.sleep(seconds)
-    return standin._draw(*view)
+    begun = time.perf_counter()
+    image = standin._draw(*view)
+    time.sleep(max(0.0, begun + seconds - time.perf_counter()))
+    return image
 
 
 def fly_race(options, policy, slow=0.0):
@@ -403,7 +405,7 @@ def test_race_does_not_wait_for_a_slow_drawing():
 
 def test_race_skips_few_images_when_a_drawing_takes_longer_than_a_frame():
     """On the Jetson at 50 W a drawing takes 43 ms, with 33 ms between two images."""
-    summary = fly_race([], hover, slow=0.035)["summary"]
+    summary = fly_race([], hover, slow=0.045)["summary"]
     assert summary["time"] > 1.0
     assert summary["frames_skipped"] <= 0.1 * summary["frames_sent"]
 
