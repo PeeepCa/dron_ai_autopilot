@@ -208,3 +208,21 @@ def test_interrupted_save_keeps_the_last_model(monkeypatch, tmp_path):
         train.export(Net(), path)
 
     assert path.read_bytes() == saved
+
+
+def test_resumed_network_answers_like_the_exported_one(tmp_path):
+    torch.manual_seed(0)
+    net = Net()
+    images = torch.rand(4, 3, 384, 640)
+    for _ in range(3):
+        net(images)  # moves the batch norms away from their start
+    train.export(net, tmp_path / "net.onnx")
+
+    again = Net()
+    train.resume(again, tmp_path / "net.onnx", images)
+
+    assert again.training
+    with torch.no_grad():
+        expected = net.eval()(images)
+        assert torch.allclose(again(images), expected, atol=0.02)
+        assert torch.allclose(again.eval()(images), expected, atol=0.02)
