@@ -52,6 +52,7 @@ The gate detector is trained on images made by our own code and on real racing i
 - "Race Against the Machine: A Fully-annotated, Open-design Dataset of Autonomous and Piloted High-speed Flight" by TII Racing, [github.com/tii-racing/drone-racing-dataset](https://github.com/tii-racing/drone-racing-dataset), licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 - We changed the images for training: lens distortion removed, resized, recoloured and mirrored.
 - No image of the dataset is in this repository.
+- The present detector was trained again on 2026-12-24. A quarter of our generated scenes show red gates in a dark world, drawn by our own code. A third of each training batch is from the dataset.
 
 ## Scanned places
 
@@ -62,6 +63,17 @@ Some races are drawn from three 3D scans (Gaussian splatting) on the Hugging Fac
 | train | Apache-2.0 according to the dataset page; the rights to the original photos are not cleared |
 | truck | Apache-2.0 according to the dataset page; the rights to the original photos are not cleared |
 | playroom | Apache-2.0 according to the dataset page; the rights to the original photos are not cleared |
+
+## Track layouts
+
+The gate positions of two tracks in `autopilot/tracks.py` were published by other teams. We use them for tests only.
+
+| Track | Source | Licence |
+|---|---|---|
+| `qualifier1` | `course_gates_cm.json` in [click-b8/ai-grandprix-](https://github.com/click-b8/ai-grandprix-), read by that team out of the official simulator | MIT |
+| `california` | the organizers' gate table in `docs/campaign/SPEC.md` of [etienne-sasenarine/ai-grand-prix](https://github.com/etienne-sasenarine/ai-grand-prix) | BSD-3-Clause, according to its README |
+
+The red gate look is our own drawing, made after a public video of the official simulator. It has no logos, and no picture of the simulator is in this repository or was used for training.
 
 ## Other sources
 
