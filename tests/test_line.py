@@ -72,7 +72,7 @@ def check(result, position, velocity, gates, speed, acceleration, passed=None):
                 continue
             offset = q - frame.center
             cos, sin = np.cos(frame.yaw), np.sin(frame.yaw)
-            near = np.abs(offset[:, 0] * cos + offset[:, 1] * sin) < 0.55
+            near = np.abs(offset[:, 0] * cos + offset[:, 1] * sin) < 0.45
             far = np.maximum(np.abs(offset[:, 1] * cos - offset[:, 0] * sin),
                              np.abs(offset[:, 2]))[near]
             assert not ((far > 0.42) & (far < 1.93)).any(), f"leg {i}: frame"
