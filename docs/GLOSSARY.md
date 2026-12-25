@@ -52,3 +52,4 @@ One line per project term, so agents and humans use the same words:
 - interface race: a race in which the client flies the stand-in over UDP in real time
 - skipped image: an image the stand-in never draws because 3 are still unfinished; not a lost frame
 - late: how far the stand-in's physics falls behind real time; over 100 ms the race does not count
+- racing line: a smooth, quick path through the next gates, planned by the pilot itself; not the blue track line
