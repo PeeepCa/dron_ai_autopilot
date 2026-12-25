@@ -2,6 +2,7 @@ import gc
 import re
 import subprocess
 import threading
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -116,7 +117,8 @@ def command_line(monkeypatch, capsys, argv, result=lambda seed: summary()):
     """Run main; return the exit code, the output and the calls of `fly`."""
     calls = []
 
-    def fake(seed, speed=4.0, track=None, look=None, attitude=True, gpu=False):
+    def fake(seed, speed=4.0, track=None, look=None, attitude=True, gpu=False, line=False):
+        assert not line, "a line without the option"
         calls.append((seed, speed, track, look, attitude, gpu))
         return result(seed)
 
@@ -216,3 +218,67 @@ def test_a_race_with_over_10_percent_skipped_images_fails_and_says_so(
     said = [line for line in out.splitlines() if "too many skipped" in line]
     assert len(said) == code
     assert all("seed 1:" in line for line in said)
+
+
+# The racing line, and the limits of --speed and --start (T78).
+
+
+@pytest.mark.parametrize("options, line", [({}, False), ({"line": True}, True)])
+def test_racing_line_choice_of_fly_reaches_the_pilot(monkeypatch, options, line):
+    class PilotMade(Exception):
+        pass
+
+    made = []
+
+    def make(*args, **kwargs):
+        made.append(kwargs)
+        raise PilotMade  # before the client and the stand-in
+
+    monkeypatch.setattr(race, "Detector", lambda gpu=False: SimpleNamespace(raw=lambda image: None))
+    monkeypatch.setattr(race, "VisionPilot", make)
+    with pytest.raises(PilotMade):
+        race.fly(0, **options)
+    (kwargs,) = made
+    assert kwargs.get("line", False) is line
+
+
+@pytest.mark.parametrize("argv, speed, line", [
+    (["--speed", "2"], 2.0, False),
+    (["--speed", "8", "--start", "0"], 8.0, False),
+    (["--line"], 4.0, True),
+    (["--line", "--speed", "2"], 2.0, True),
+    (["--line", "--speed", "12"], 12.0, True),
+])
+def test_racing_line_option_and_the_speed_reach_the_race(monkeypatch, capsys, argv, speed, line):
+    calls = []
+
+    def fake(seed, speed=4.0, track=None, look=None, attitude=True, gpu=False, line=False):
+        calls.append((seed, speed, line))
+        return summary()
+
+    monkeypatch.setattr(race, "fly", fake)
+    with pytest.raises(SystemExit) as stop:
+        race.main(["--seeds", "1", *argv])
+    assert not stop.value.code
+    assert calls == [(0, speed, line)]
+
+
+@pytest.mark.parametrize("argv, words", [
+    (["--speed", "1.9"], ["--speed", "2 to 8"]),
+    (["--speed", "8.1"], ["--speed", "2 to 8"]),
+    (["--speed", "nan"], ["--speed", "2 to 8"]),
+    (["--line", "--speed", "1.9"], ["--speed", "2 to 12"]),
+    (["--line", "--speed", "12.1"], ["--speed", "2 to 12"]),
+    (["--line", "--speed", "nan"], ["--speed", "2 to 12"]),
+    (["--start", "-1"], ["--start"]),
+])
+def test_racing_line_speed_limits_and_a_negative_start_are_usage_errors(
+        monkeypatch, capsys, argv, words):
+    flown = []
+    monkeypatch.setattr(race, "fly", lambda *args, **kwargs: flown.append(args) or summary())
+    with pytest.raises(SystemExit) as stop:
+        race.main(["--seeds", "1", *argv])
+    message = capsys.readouterr().err.strip().splitlines()[-1:]
+    assert stop.value.code == 2 and not flown, "flew instead of refusing"
+    assert "unrecognized" not in message[0]
+    assert all(word in message[0] for word in words), message
