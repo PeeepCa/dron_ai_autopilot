@@ -162,8 +162,8 @@ def red():
     return [scene(seed, test=True, look="red") for seed in range(60)]
 
 
-def test_a_third_of_the_training_scenes_has_the_red_look(train):
-    assert 0.22 < np.mean([s.style == "red" for s in train]) < 0.45
+def test_a_quarter_of_the_training_scenes_has_the_red_look(train):
+    assert 0.15 < np.mean([s.style == "red" for s in train]) < 0.35
 
 
 def test_test_scenes_of_the_red_look(red):

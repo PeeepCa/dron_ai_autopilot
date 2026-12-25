@@ -52,7 +52,7 @@ def augment(sample, rng):
 class Scenes:
     """Item i: network input, target maps and mask of one training scene.
 
-    With `real`, the first quarter of each batch is frames of the training flights.
+    With `real`, the first third of each batch is frames of the training flights.
     """
 
     def __init__(self, seed, batch=1, real=None):
@@ -60,7 +60,7 @@ class Scenes:
         self.real = flights.load(real) if real else None
 
     def __getitem__(self, index):
-        if self.real is not None and index % self.batch < self.batch // 4:
+        if self.real is not None and index % self.batch < self.batch // 3:
             rng = np.random.default_rng([self.seed, index])
             image, *labels = augment(self.real[rng.integers(len(self.real))], rng)
         else:

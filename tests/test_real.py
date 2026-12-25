@@ -201,19 +201,19 @@ def check_maps(maps, gates, mirrored):
                 assert np.linalg.norm(made + maps[12 + 2 * k:14 + 2 * k, y, x] * 64 - centre) < 2
 
 
-def test_a_quarter_of_every_batch_is_real_training_data(data):
+def test_a_third_of_every_batch_is_real_training_data(data):
     torch = pytest.importorskip("torch")
     from autopilot.vision import train
 
     samples = load(data) + load(data, test=True)
     training = len(load(data))
     references = np.array([grey(s[0]) for s in samples] + [grey(s[0][:, ::-1]) for s in samples])
-    batches = iter(train.loader(0, 8, torch.device("cpu"), real=str(data)))
+    batches = iter(train.loader(0, 12, torch.device("cpu"), real=str(data)))
 
     mirrored_seen, changes = set(), []
     for _ in range(8):
         images, maps, _ = (np.asarray(part) for part in next(batches))
-        assert images.shape == (8, 3, 384, 640)
+        assert images.shape == (12, 3, 384, 640)
         real = 0
         for image, target in zip(images, maps):
             image = image[:, :360].transpose(1, 2, 0) * 255
@@ -227,7 +227,7 @@ def test_a_quarter_of_every_batch_is_real_training_data(data):
             original, corners, visible, centres = samples[index]
             changes.append(image.mean(axis=(0, 1)) - original.mean(axis=(0, 1)))
             check_maps(target, list(zip(corners, visible, centres)), bool(mirrored))
-        assert real == 2
+        assert real == 4
 
     assert mirrored_seen == {0, 1}
     changes = np.array(changes)
