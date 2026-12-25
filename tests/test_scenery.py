@@ -425,7 +425,10 @@ def test_the_red_look_is_red_gates_with_marks_in_a_dark_world(clean):
     bars = bars_of(gate, POSITION, LEVEL)
     for seed in SEEDS:
         assert Scenery(seed, look="red").draw((), POSITION, LEVEL).mean() < 60
-        image = Scenery(seed, look="red").draw((gate,), POSITION, LEVEL)
+        scenery = Scenery(seed, look="red")
+        # The line is fixed towards a gate behind the drone, so that it does not cover this one.
+        scenery.draw((gate_ahead(-6),), POSITION, LEVEL)
+        image = scenery.draw((gate,), POSITION, LEVEL)
         b, g, r = image[bars].astype(int).T
         assert np.mean(r - np.maximum(b, g) > 30) > 0.5
         assert 0.02 < np.mean(image[bars].min(axis=1) > 140) < 0.5
@@ -464,3 +467,151 @@ def test_the_red_look_draws_gates_that_are_cut_off():
     scenery = Scenery(0, look="red")
     for gate in (gate_ahead(3, 3.0), gate_ahead(0.2, 1.0, turn=np.pi / 2), gate_ahead(-5)):
         assert scenery.draw((gate,), POSITION, LEVEL).shape == (HEIGHT, WIDTH, 3)
+
+
+DOWN = np.array([0.0, 0.0, 1.0])
+FORWARD = np.array([np.cos(YAW), np.sin(YAW), 0.0])
+RIGHT = np.array([-np.sin(YAW), np.cos(YAW), 0.0])
+NOSE_DOWN = attitude(YAW, -0.2)
+
+
+def place(forward, right=0.0, down=0.6):
+    """A point relative to POSITION; by default at the height of a line to level gates."""
+    return POSITION + forward * FORWARD + right * RIGHT + down * DOWN
+
+
+def cyan(image):
+    b, g, r = np.moveaxis(image.astype(int), -1, 0)
+    return (b - r > 40) & (g - r > 30)
+
+
+# A gate out of view behind the drone: a call with it draws the line and nothing else.
+BEHIND = gate_ahead(-6)
+
+
+def line_only(gates, seed=0, position=POSITION):
+    """The line through `gates` from POSITION, without the gates themselves."""
+    scenery = Scenery(seed, look="red")
+    scenery.draw(gates, POSITION, NOSE_DOWN)
+    return scenery.draw((BEHIND,), position, NOSE_DOWN)
+
+
+def on_line(image, point, position=POSITION, att=NOSE_DOWN):
+    """Whether the image is cyan where the NED point is seen."""
+    pixels, depth = project(point[None], position, att)
+    u, v = np.floor(pixels[0]).astype(int)
+    assert depth[0] > 0 and 1 <= u < WIDTH - 1 and 1 <= v < HEIGHT - 1, "point out of view"
+    return bool(cyan(image)[v, u])
+
+
+def test_the_line_runs_from_the_start_through_the_lower_part_of_each_opening(clean):
+    gates = (gate_ahead(7), gate_ahead(12, 1.5, turn=0.3), gate_ahead(19, 4.0, turn=0.3))
+    for seed in SEEDS:
+        image = line_only(gates, seed)
+        assert on_line(image, place(4.5))
+        for gate in gates:
+            low = gate.center + 0.6 * DOWN
+            along = np.array([np.cos(gate.yaw), np.sin(gate.yaw), 0.0])
+            across = np.array([-np.sin(gate.yaw), np.cos(gate.yaw), 0.0])
+            for offset in (0 * along, -0.7 * along, 0.4 * across, -0.4 * across):
+                assert on_line(image, low + offset)
+            assert not on_line(image, gate.center)
+
+
+def test_the_line_is_a_band_of_1_4_m_with_brighter_edges(clean):
+    image = line_only((gate_ahead(12),))
+    for forward in (5.0, 8.0):
+        assert on_line(image, place(forward, 0.5)) and on_line(image, place(forward, -0.5))
+        assert not on_line(image, place(forward, 1.0)) and not on_line(image, place(forward, -1.0))
+        (u, v), = np.round(project(place(forward)[None], POSITION, NOSE_DOWN)[0]).astype(int)
+        middle = int(image[v, u, 0])
+        for side in (-0.7, 0.7):
+            (u, v), = np.round(project(place(forward, side)[None], POSITION,
+                                       NOSE_DOWN)[0]).astype(int)
+            assert int(image[v - 2:v + 3, u - 2:u + 3, 0].max()) > middle + 50
+
+
+def test_the_line_stays_where_the_first_call_with_gates_put_it(clean):
+    gates = (gate_ahead(12),)
+    scenery = Scenery(0, look="red")
+    # No gates, no line, and no start for it either.
+    assert not cyan(scenery.draw((), place(0.0, 6.0, -1.0), NOSE_DOWN)).any()
+    scenery.draw(gates, POSITION, NOSE_DOWN)
+    assert not cyan(scenery.draw((), POSITION, NOSE_DOWN)).any()
+    moved = place(-4.0, 1.5, -0.5)
+    image = scenery.draw((BEHIND,), moved, NOSE_DOWN)
+    for forward in (3.0, 7.0, 11.0):
+        assert on_line(image, place(forward), moved)
+    # It begins at the first position and ends at the last gate.
+    assert not on_line(image, place(-1.0), moved)
+    assert not on_line(image, place(14.0), moved)
+
+
+def test_the_line_takes_the_gates_in_flying_order(clean):
+    # Out to a far gate, then back through a nearer one to its right.
+    far, near = gate_ahead(16), gate_ahead(9, 5.0, turn=np.pi)
+    image = line_only((far, near))
+    assert on_line(image, place(8.0))
+    assert on_line(image, place(9.7, 5.0))
+    assert not on_line(image, place(7.0, 5.0))
+
+
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+@pytest.mark.parametrize("turn", (0.0, np.pi))
+def test_a_gate_straight_above_another_one_keeps_the_line_whole(clean, turn):
+    low, high = gate_ahead(9), gate_ahead(9, up=3.2, turn=turn)
+    image = line_only((low, high))
+    assert on_line(image, place(5.0))
+    for gate in (low, high):
+        assert on_line(image, gate.center + 0.6 * DOWN)
+
+
+def line_and_bare(distance):
+    """A gate `distance` m away behind or before the line, drawn with and without it.
+
+    The gate's bottom bar is where the line 10 m ahead is seen. Also returns the pixels
+    well inside both the bar and the band there.
+    """
+    gate = gate_ahead(distance, up=(OPENING + OUTER) / 4 - 0.6 * distance / 10)
+    images = []
+    # The second line goes to a gate behind the drone, out of view.
+    for end in (gate_ahead(14), BEHIND):
+        scenery = Scenery(1, look="red")
+        scenery.draw((end,), POSITION, NOSE_DOWN)
+        images.append(scenery.draw((gate,), POSITION, NOSE_DOWN))
+    patch = np.array([place(9.0, -0.5), place(9.0, 0.5), place(11.0, 0.5), place(11.0, -0.5)])
+    mask = np.zeros((HEIGHT, WIDTH), np.uint8)
+    cv2.fillConvexPoly(mask, np.round(project(patch, POSITION, NOSE_DOWN)[0]).astype(np.int32),
+                       255)
+    both = (mask > 0) & bars_of(gate, POSITION, NOSE_DOWN)
+    assert both.sum() > 30
+    return images[0], images[1], both
+
+
+def test_a_nearer_gate_hides_the_line(clean):
+    image, bare, both = line_and_bare(5.0)
+    assert not cyan(bare).any()
+    assert np.array_equal(image[both], bare[both])
+
+
+def test_the_line_covers_a_farther_gate_and_lets_it_show_through(clean):
+    image, bare, both = line_and_bare(14.0)
+    red = both & (bare[..., 2].astype(int) - bare[..., 0] > 100)
+    assert red.sum() > 20
+    now, was = image[red].astype(int), bare[red].astype(int)
+    assert np.median(now[:, 0] - was[:, 0]) > 50
+    # Half of the gate's red is left, far more than the band has of its own.
+    assert 70 < np.median(now[:, 2]) < np.median(was[:, 2]) - 60
+
+
+def test_a_red_image_with_a_line_takes_under_25_ms():
+    scenery = Scenery(2, look="red", exposure=0.01)
+    gates = tuple(gate_ahead(d, side) for d, side in
+                  ((5, 1.0), (14, -3.0), (24, 4.0), (34, -2.0), (44, 3.0), (54, 0.0)))
+    times = []
+    for i in range(30):
+        att = attitude(YAW + 0.02 * i, -0.2, 0.1)
+        start = time.perf_counter()
+        scenery.draw(gates, POSITION, att)
+        times.append(time.perf_counter() - start)
+    assert min(times[1:]) < 0.025
