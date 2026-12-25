@@ -4,12 +4,12 @@ The gate detector: a U-Net with 859,780 weights, run by OpenCV. Trained on 2026-
 
 | | |
 |---|---|
-| Code commit | `284c1fc` |
+| Code commit | `284c1fc` (the run log shows `f2dbfaf`: the two share changes were not yet committed) |
 | Command | `uv run --python 3.12 --extra train python -m autopilot.vision.train --minutes 45 --real ../../.batch2/real --out ../models/run2.onnx` |
 | Seed, batch | 0, 12 (defaults) |
 | Training length | 45 minutes, about 43,700 steps, loss 5.35 at the start, 0.28 at the end |
 | Device | Jetson AGX Orin, JetPack 7.2.2, 50 W mode, about 195 images per second |
-| Versions | Python 3.12, torch 2.16.0+cu132, onnx 1.24.0, OpenCV 4.11.0 |
+| Versions | Python 3.12, torch 2.16.0+cu132, onnx 1.24.0, numpy 2.5.5, OpenCV 4.11.0 |
 | Data | our generated scenes, a quarter of them with the `red` look; a third of each batch from the TII racing dataset v3.0.0 (TII Racing, CC BY 4.0), autonomous flights without 06a, 12a and 18a |
 | sha256 | `d541667fc7c229af7485f3d0427b0f4b5fd573355f4950b5f9cb277e524d6d00` |
 
