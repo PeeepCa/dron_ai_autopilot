@@ -164,8 +164,11 @@ def _rectangles(rects):
     return np.asarray(rects)[:, [0, 1, 2, 1, 2, 3, 0, 3]].reshape(-1, 4, 2)
 
 
-def red_gate(image, gate, position, attitude, rng):
-    """Draws a red gate with white marks on its bars into the image."""
+def red_gate(image, gate, position, attitude, rng, cache=None):
+    """Draws a red gate with white marks on its bars into the image.
+
+    A `cache` dict keeps the marks of this gate; its `rng` then has to start the same every time.
+    """
     red = np.array([rng.uniform(0, 40), rng.uniform(20, 75), rng.uniform(210, 255)])
     outlines = bar_outlines(gate, position, attitude)
     # A race has many gates that are out of view; their marks would only cost time.
@@ -175,11 +178,13 @@ def red_gate(image, gate, position, attitude, rng):
     for polygon in outlines:
         points = np.round(polygon * 16).astype(np.int32)
         cv2.fillConvexPoly(image, points, (red * rng.uniform(0.8, 1.0)).tolist(), cv2.LINE_AA, 4)
-    top_left, top_right, _, bottom_left = gate.corners(2)
-    axes = np.array((top_right - top_left, bottom_left - top_left)) / 2
-
-    def paint(rects, color):
-        points = gate.center + _rectangles(rects).reshape(-1, 2) @ axes
+    # The bars in front of the camera decide how many numbers `rng` has given so far.
+    paints = None if cache is None else cache.get(len(outlines))
+    if paints is None:
+        paints = _paints(gate, rng)
+        if cache is not None:
+            cache[len(outlines)] = paints
+    for points, color in paints:
         quads = _camera_frame(points, position, attitude).reshape(-1, 4, 3)
         front = (quads[..., 2] >= NEAR).all(axis=1)
         whole = _pixels(quads[front].reshape(-1, 3)).reshape(-1, 4, 2)
@@ -190,11 +195,22 @@ def red_gate(image, gate, position, attitude, rng):
         if polygons:
             cv2.fillPoly(image, polygons, color, cv2.LINE_AA, 4)
 
+
+def _paints(gate, rng):
+    """The marks of a red gate: (NED corners (4 N, 3), color) of each group of rectangles."""
+    top_left, top_right, _, bottom_left = gate.corners(2)
+    axes = np.array((top_right - top_left, bottom_left - top_left)) / 2
+    paints = []
+
+    def paint(rects, color):
+        paints.append((gate.center + _rectangles(rects).reshape(-1, 2) @ axes, color))
+
     if rng.random() < 0.6:
         a, b = OPENING / 2, OPENING / 2 + rng.uniform(0.025, 0.05)
         paint([(-b, -b, b, -a), (-b, a, b, b), (-b, -a, -a, a), (a, -a, b, a)],
               (0.0, rng.uniform(110, 170), 255.0))
     paint(_marks(rng), [rng.uniform(215, 255)] * 3)
+    return paints
 
 
 def track_line(start, gates):
@@ -220,28 +236,32 @@ def track_line(start, gates):
     return path - side, path + side
 
 
-def _draw_line(image, edges, position, attitude, near, far):
-    """Draws the stretches of the line that are between `near` and `far` m from the drone."""
+def _line_pieces(edges, position, attitude):
+    """The segments of the line in view: distance in m, outline and the two edge lines."""
     left, right = edges
     middle = (left[:-1] + right[:-1] + left[1:] + right[1:]) / 4
     distance = np.linalg.norm(middle - position, axis=1)
-    chosen = np.flatnonzero((distance > near) & (distance <= far))
-    if not len(chosen):
-        return
     l, r = (_camera_frame(edge, position, attitude) for edge in edges)
-    mask = np.zeros((HEIGHT, WIDTH), np.uint8)
-    lines = []
-    for i in chosen:
-        quad = np.array((l[i], l[i + 1], r[i + 1], r[i]))
-        front = quad[:, 2] >= NEAR
-        if not front.all():
-            if not front.any():
-                continue
-            quad = _clip(quad)
-        pixels = _pixels(quad)
-        if (pixels.max(axis=0) < 0).any() or (pixels.min(axis=0) > (WIDTH, HEIGHT)).any():
+    quads = np.stack((l[:-1], l[1:], r[1:], r[:-1]), axis=1)
+    front = quads[..., 2] >= NEAR
+    whole = front.all(axis=1)
+    # All segments wholly in front of the camera at once: one at a time would be too slow.
+    pixels, widths = np.zeros((len(quads), 4, 2)), np.zeros((len(quads), 2), int)
+    pixels[whole] = _pixels(quads[whole].reshape(-1, 3)).reshape(-1, 4, 2)
+    widths[whole] = np.clip(14 / quads[whole][:, [[0, 1], [3, 2]], 2].mean(axis=2), 1, 7)
+    points = np.round(pixels * 16).astype(np.int32)
+    out = whole & ((pixels.max(axis=1) < 0).any(axis=1)
+                   | (pixels.min(axis=1) > (WIDTH, HEIGHT)).any(axis=1))
+    pieces = []
+    for i in np.flatnonzero(front.any(axis=1) & ~out):
+        if whole[i]:
+            lines = [(points[i, [0, 1]], int(widths[i, 0])), (points[i, [3, 2]], int(widths[i, 1]))]
+            pieces.append((distance[i], points[i], lines))
             continue
-        cv2.fillConvexPoly(mask, np.round(pixels * 16).astype(np.int32), 255, cv2.LINE_AA, 4)
+        outline = _pixels(_clip(quads[i]))
+        if (outline.max(axis=0) < 0).any() or (outline.min(axis=0) > (WIDTH, HEIGHT)).any():
+            continue
+        lines = []
         for edge in (l, r):
             part = edge[i:i + 2]
             if not (part[:, 2] >= NEAR).all():
@@ -249,27 +269,40 @@ def _draw_line(image, edges, position, attitude, near, far):
             if len(part):
                 width = int(np.clip(14 / part[:, 2].mean(), 1, 7))
                 lines.append((np.round(_pixels(part) * 16).astype(np.int32), width))
+        pieces.append((distance[i], np.round(outline * 16).astype(np.int32), lines))
+    return pieces
+
+
+def _draw_line(image, pieces, near, far):
+    """Draws the stretches of the line that are between `near` and `far` m from the drone."""
+    chosen = [piece for piece in pieces if near < piece[0] <= far]
+    if not chosen:
+        return
+    mask = np.zeros((HEIGHT, WIDTH), np.uint8)
+    for _, outline, _ in chosen:
+        cv2.fillConvexPoly(mask, outline, 255, cv2.LINE_AA, 4)
     # One blend for the whole stretch, so that its pieces do not add up.
     x, y, wide, tall = cv2.boundingRect(mask)
     if wide:
         box = image[y:y + tall, x:x + wide]
         half = cv2.addWeighted(box, 0.5, np.full_like(box, (170, 130, 10)), 0.5, 0)
         cv2.copyTo(half, mask[y:y + tall, x:x + wide], box)
-    for points, width in lines:
-        cv2.polylines(image, [points], False, (250, 220, 40), width, cv2.LINE_AA, 4)
+    for _, _, lines in chosen:
+        for points, width in lines:
+            cv2.polylines(image, [points], False, (250, 220, 40), width, cv2.LINE_AA, 4)
 
 
 def with_line(image, gates, edges, position, attitude):
     """Yields the gates, given farthest first, and draws the line between them by distance."""
+    pieces = _line_pieces(edges, position, attitude) if edges else []
     far = np.inf
     for gate in gates:
         if edges:
             near = np.linalg.norm(gate.center - position)
-            _draw_line(image, edges, position, attitude, near, far)
+            _draw_line(image, pieces, near, far)
             far = near
         yield gate
-    if edges:
-        _draw_line(image, edges, position, attitude, -1.0, far)
+    _draw_line(image, pieces, -1.0, far)
 
 
 def dark_world(rng):

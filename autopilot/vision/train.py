@@ -117,6 +117,35 @@ def export(net, path):
     net.train(training)
 
 
+def resume(net, path, images):
+    """Loads an exported model; its batch norms, folded into the convolutions, are set on `images`."""
+    model = cv2.dnn.readNetFromONNX(str(path))
+    blobs = [blob for name in model.getLayerNames() for blob in model.getLayer(name).blobs]
+    weights = [torch.tensor(blob) for blob in blobs[::2]]
+    biases = [torch.tensor(blob[:, 0]) for blob in blobs[1::2]]
+    layers = [m for m in net.modules() if isinstance(m, torch.nn.Conv2d)]
+    norms = [m for m in net.modules() if isinstance(m, torch.nn.BatchNorm2d)]
+    with torch.no_grad():
+        for layer, weight in zip(layers, weights, strict=True):
+            layer.weight.copy_(weight)
+        net.out.bias.copy_(biases[-1])
+
+        def unfold(norm, bias):
+            def hook(_, inputs):
+                x = inputs[0]
+                norm.running_mean.copy_(x.mean((0, 2, 3)))
+                norm.running_var.copy_(x.var((0, 2, 3)))
+                norm.weight.copy_((norm.running_var + norm.eps).sqrt())
+                norm.bias.copy_(norm.running_mean + bias.to(x.device))
+            return norm.register_forward_pre_hook(hook)
+
+        hooks = [unfold(*pair) for pair in zip(norms, biases)]
+        net.eval()(images)
+    for hook in hooks:
+        hook.remove()
+    net.train()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--minutes", type=float, required=True)
@@ -125,6 +154,7 @@ def main(argv=None):
     parser.add_argument("--batch", type=int, default=12)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--real", help="folder made by autopilot.vision.real")
+    parser.add_argument("--resume", metavar="MODEL", help="go on from an exported model")
     args = parser.parse_args(argv)
 
     torch.manual_seed(args.seed)
@@ -137,6 +167,8 @@ def main(argv=None):
     losses, shown, start = [], 0, None
     for batch in loader(args.seed, args.batch, device, args.real):
         if start is None:
+            if args.resume:
+                resume(net, args.resume, batch[0].to(device))
             start = printed = saved = time.monotonic()
         image, maps, mask = (part.to(device, non_blocking=True) for part in batch)
         done = min((time.monotonic() - start) / (60 * args.minutes), 1.0)
