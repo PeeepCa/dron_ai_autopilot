@@ -36,6 +36,8 @@ CATCH = 5.0  # 1/s, how fast the point on the line waits for the drone or runs t
 OFF, MISSED = 1.5, 3.0  # m from the line, and from a gate the line has left
 END, LATE = 0.15, 0.3  # s before a gate: only follow, no search for a quicker line
 STRETCH, BETTER = 1.3, 0.9
+LOOP = 1.0  # s later at the gate
+SLACK = 0.1  # m a corrected curve may come nearer to a frame than a new one
 AGAIN, RETRY = 0.2, 0.1  # s
 RETIME = np.linspace(-0.04, 0.04, 17)  # s, tried per command
 # Position at S from the offset and t times the two velocities.
@@ -99,13 +101,23 @@ def _clear(offset, v0, v1, time, frames, speed):
     # No point of the curve is farther than this from a sample.
     gap = (fastest * time / (2 * (len(S) - 1)))[:, None]
     ok = (fastest <= speed + 1e-4) & (q[..., 2].max(-1) <= max(0.0, offset[2]) + DROP)
+    return ok & ~_near_frame(q, frames, gap)
+
+
+def _near_frame(q, frames, gap=0.0):
+    """Which curves (... x points x 3) come too near to one of the frames."""
+    hit = np.zeros(q.shape[:-2], bool)
     for centre, cos, sin in frames:
         x, y, z = (q[..., i] - centre[i] for i in range(3))
         far = np.maximum(np.abs(y * cos - x * sin), np.abs(z))
-        hit = ((np.abs(x * cos + y * sin) < NEAR + gap)
-               & (far > INNER - gap) & (far < OUTER + gap))
-        ok &= ~hit.any(-1)
-    return ok
+        hit |= ((np.abs(x * cos + y * sin) < NEAR + gap)
+                & (far > INNER - gap) & (far < OUTER + gap)).any(-1)
+    return hit
+
+
+def _frames(start, gates):
+    """The gates' frames as seen from start."""
+    return [(g.center - start, np.cos(g.yaw), np.sin(g.yaw)) for g in gates if g is not None]
 
 
 def _velocities(gate, before, after, speed, last):
@@ -148,8 +160,7 @@ def plan(position, velocity, gates, speed, acceleration, passed=None, complete=T
         before = gate.center
         start = points[i]
         offset = gate.center - start
-        frames = [(f.center - start, np.cos(f.yaw), np.sin(f.yaw))
-                  for f in (gates[i - 1] if i else passed, gate) if f is not None]
+        frames = _frames(start, (gates[i - 1] if i else passed, gate))
         top = max(speed, np.linalg.norm(velocity)) if i == 0 else speed
         legs.append((offset, frames, top))
         costs.append(_quickest(offset.astype(np.float32), choices[i], choices[i + 1],
@@ -209,7 +220,7 @@ class LineController(Controller):
             return super().step(obs)
         if self.ref is not None:
             p, v = self.ref
-            early = (position - p) @ v / max(v @ v, 1.0)  # s the drone is before the point
+            early = (position - p) @ v / max(v @ v, 1.0)  # s the drone is ahead of the point
             self._advance(dt * (1 + np.clip(CATCH * early, -0.5, 0.5)))
             if self._lost(position):
                 self.ref = None
@@ -272,7 +283,8 @@ class LineController(Controller):
         gates = self.gates[self.target:self.target + HORIZON]
         acceleration = 2.0 + self.speed / 2
         left = 0.0 if self.curve is None else self.curve[2]
-        bad = False
+        bad = near = False
+        passed = self.gates[self.target - 1] if self.target else None
         if left > END:
             p, v = self.ref
             # A gate that moved along the line is reached earlier or later, not faster or slower.
@@ -280,28 +292,32 @@ class LineController(Controller):
             a0, a1 = leg(gates[0].center - p, v, self.end_velocity, times)
             change = ((a0 - self.curve[0])**2 + (a1 - self.curve[1])**2).sum(1)
             k = change.argmin()
-            a0, a1, left = a0[k], a1[k], times[k, 0]
+            a0, a1, new = a0[k], a1[k], times[k, 0]
             bad = max(np.hypot(*a0[:2]), np.hypot(*a1[:2])) > STRETCH * acceleration
             if not bad:
-                self.curve = a0, a1, left
+                self.curve = a0, a1, new
+                points = np.stack([gates[0].center - p, new * v, new * self.end_velocity])
+                near = _near_frame(BASIS @ points, _frames(p, (passed, gates[0])), -SLACK)
         due = self.curve is None or left > END and (
-            bad or len(gates) != self.known or (left > LATE and self.age >= AGAIN))
+            bad or near or len(gates) != self.known or (left > LATE and self.age >= AGAIN))
         if self.wait > 0 or not due:
             if self.curve is None:
                 self.ref = None
             return
         p, v = (position, velocity) if self.ref is None else self.ref
         result = plan(p, v, gates, self.speed, acceleration,
-                      passed=self.gates[self.target - 1] if self.target else None,
+                      passed=passed,
                       complete=self.complete or len(self.gates) > self.target + HORIZON)
         self.age = 0.0
-        if result is None:
+        # So near a gate a line that also fits the gate after may first fly a loop.
+        loop = self.curve is not None and not bad and result and result.times[0] > left + LOOP
+        if result is None or loop:
             self.wait = RETRY
             if self.curve is None:
                 self.ref = None
             return
         total = sum(result.times)
-        if self.curve is None or bad or len(gates) != self.known or total < BETTER * self.total:
+        if self.curve is None or bad or near or len(gates) != self.known or total < BETTER * self.total:
             self.end_velocity, time = result.velocities[0], result.times[0]
             self.ref = p.copy(), v.copy()
             self.curve = (*leg(gates[0].center - p, v, self.end_velocity, time), time)

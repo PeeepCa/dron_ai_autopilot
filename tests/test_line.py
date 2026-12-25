@@ -380,6 +380,29 @@ def test_gates_that_appear_during_the_flight_are_flown_without_stopping():
     assert slowest > 3.0
 
 
+def test_gates_that_appear_just_before_the_one_flown_to_cause_no_loops():
+    course = random_course(1003)
+    controller = line.LineController(
+        Course(course.start, course.start_yaw, course.gates[:1]), speed=10.0)
+    controller.complete = False
+
+    def appear(obs):
+        count = len(controller.gates)
+        left = np.linalg.norm(controller.gates[-1].center - obs.exact.position)
+        if count < len(course.gates) and controller.next_gate == count - 1 and left < 1.8:
+            controller.gates = course.gates[:count + 1]
+
+    before = None
+    for obs, _, tracker in fly(course, controller, 20.0, before_step=appear):
+        now = controller.target, controller.curve[2] if controller.curve else 0.0
+        if before and now[0] == before[0] and now[1] > before[1] + 1.0:
+            pytest.fail(f"a loop of {now[1]:.1f} s before gate {now[0]}")
+        before = now if controller.curve else None
+        if tracker.finished:
+            break
+    assert tracker.finished
+
+
 def seen(t, position, velocity):
     return Observation(t, np.zeros(3), np.array([0.0, 0.0, -9.81]), np.array([1.0, 0, 0, 0]),
                        exact=ExactState(np.array(position, float), np.array(velocity, float)))
