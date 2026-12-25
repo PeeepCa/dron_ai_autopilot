@@ -71,7 +71,7 @@ def test_fly_flies_one_race_through_the_interface(monkeypatch, children):
 
     assert set(result) == {
         "frames_sent", "commands_received", "command_rate_hz", "heartbeat_rate_hz",
-        "reason", "gates", "time", "late_ms", "frames_received",
+        "reason", "gates", "time", "late_ms", "frames_skipped", "frames_received",
     }
     assert (result["reason"], result["gates"]) == ("ground hit", 0)
     assert 2.0 < result["time"] < 3.3  # 27.3 m, only on the track
@@ -107,6 +107,7 @@ def summary(**changes):
         "gates": 10,
         "time": 20.0,
         "late_ms": 3.0,
+        "frames_skipped": 0,
         **changes,
     }
 
@@ -145,7 +146,7 @@ def test_prints_each_race_and_the_summary(monkeypatch, capsys):
     results = {
         3000: summary(time=19.0),
         3001: summary(reason="gate hit", gates=4, time=73.4, frames_received=893,
-                      command_rate_hz=57.3, late_ms=137.0),
+                      command_rate_hz=57.3, late_ms=137.0, frames_skipped=31),
         3002: summary(time=22.0),
     }
     _, out, _ = command_line(
@@ -158,6 +159,7 @@ def test_prints_each_race_and_the_summary(monkeypatch, capsys):
     assert re.search(r"lost\D{0,10}\b7\b|\b7 lost", line)
     assert "57.3" in line
     assert "137" in line
+    assert re.search(r"\b31 skipped", line)
     (total,) = [line for line in out.splitlines() if "finished 2/3" in line]
     assert "20.5" in total  # the average of the finished races
 
@@ -188,3 +190,29 @@ def test_one_race_with_a_lost_image_or_a_wrong_rate_fails(monkeypatch, capsys, c
 
     got, _, _ = command_line(monkeypatch, capsys, ["--seeds", "3"], result)
     assert got == code
+
+
+@pytest.mark.parametrize("late, code", [(100.0, 0), (101.0, 1)])
+def test_a_race_more_than_100_ms_late_fails_and_says_so(monkeypatch, capsys, late, code):
+    def result(seed):
+        return summary(late_ms=late) if seed == 1 else summary()
+
+    got, out, _ = command_line(monkeypatch, capsys, ["--seeds", "3"], result)
+    assert got == code
+    said = [line for line in out.splitlines() if "not real time" in line]
+    assert len(said) == code
+    assert all("seed 1:" in line for line in said)
+
+
+@pytest.mark.parametrize("skipped, code", [(100, 0), (101, 1)])
+def test_a_race_with_over_10_percent_skipped_images_fails_and_says_so(
+    monkeypatch, capsys, skipped, code
+):
+    def result(seed):
+        return summary(frames_skipped=skipped) if seed == 1 else summary()
+
+    got, out, _ = command_line(monkeypatch, capsys, ["--seeds", "3"], result)
+    assert got == code
+    said = [line for line in out.splitlines() if "too many skipped" in line]
+    assert len(said) == code
+    assert all("seed 1:" in line for line in said)
