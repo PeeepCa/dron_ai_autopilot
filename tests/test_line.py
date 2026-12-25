@@ -512,6 +512,22 @@ def test_without_a_plan_it_goes_on_towards_the_gate(monkeypatch, from_north):
     assert nearest < 2, f"came no nearer than {nearest:.1f} m"
 
 
+@pytest.mark.parametrize("velocity, places", [
+    # Turned out by 18 degrees, where no line fits, and by 16 degrees, where only a loop does.
+    ((10.1, 3.3, -0.25), ((-0.9, -0.3, -2.0, 0), (6.8, 0.15, -1.06, 0), (12.7, 6.1, -2.3, 48))),
+    ((5.3, 8.4, 0.1), ((-1.0, -1.6, -2.1, 58), (2.0, 7.1, -2.0, 73), (9.7, 12.6, -2.0, 34)))])
+def test_past_a_gate_at_speed_it_turns_harder_when_no_quick_line_fits(velocity, places):
+    controller = line.LineController(
+        Course(START, 0.0, tuple(gate(*place) for place in places)), speed=10.0)
+    controller.complete = False
+    controller.next_gate = controller.target = 1
+    place, velocity = np.array([0.0, 0.0, -2.0]), np.array(velocity)
+    controller.ref, controller.age, controller.total = (place, velocity), 0.0, 1.0
+    controller.step(seen(0.0, place, velocity))
+    assert controller.curve is not None, "it brakes without a line"
+    assert controller.curve[2] < 3.0, f"{controller.curve[2]:.1f} s to a gate 7 m away"
+
+
 @pytest.mark.parametrize("complete", [True, False])
 def test_after_the_last_gate_it_stops_beyond_it(complete):
     course = Course(START, 0.0, row((12, 0)))

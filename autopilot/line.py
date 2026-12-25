@@ -37,6 +37,7 @@ OFF, MISSED = 1.5, 3.0  # m from the line, and from a gate the line has left
 END, LATE = 0.15, 0.3  # s before a gate: only follow, no search for a quicker line
 STRETCH, BETTER = 1.3, 0.9
 LOOP = 1.0  # s later at the gate
+HARDER = 1.7  # times the acceleration, right after a gate that leaves no other way
 SLACK = 0.1  # m a corrected curve may come nearer to a frame than a new one
 AGAIN, RETRY = 0.2, 0.1  # s
 RETIME = np.linspace(-0.04, 0.04, 17)  # s, tried per command
@@ -308,6 +309,14 @@ class LineController(Controller):
         result = plan(p, v, gates, self.speed, acceleration,
                       passed=passed,
                       complete=self.complete or len(self.gates) > self.target + HORIZON)
+        if self.curve is None:
+            # Past a gate at speed: rather turn harder than brake or fly a loop.
+            direct = np.linalg.norm(gates[0].center - p) / self.speed
+            if result is None or result.times[0] > direct + LOOP:
+                harder = plan(p, v, gates, self.speed, HARDER * acceleration, passed=passed,
+                              complete=self.complete or len(self.gates) > self.target + HORIZON)
+                if result is None or harder and harder.times[0] < result.times[0] - LOOP:
+                    result = harder
         self.age = 0.0
         # So near a gate a line that also fits the gate after may first fly a loop.
         loop = self.curve is not None and not (bad or near) and result and result.times[0] > left + LOOP
