@@ -2,6 +2,8 @@
 
 `python -m autopilot.dcl.standin --seconds S --seed N` flies nominal physics and
 never sends position.
+`python -m autopilot.dcl.standin --race --seed N [--track NAME] [--look red] [--no-attitude]`
+flies one race of our simulator.
 """
 
 import argparse
@@ -9,15 +11,21 @@ import json
 import math
 import socket
 import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import cv2
+import numpy as np
 from pymavlink.dialects.v20 import common as mavlink
 from scipy.spatial.transform import Rotation
 
-from autopilot import camera
-from autopilot.course import random_course
+from autopilot import camera, tracks
+from autopilot.course import Tracker, random_course
 from autopilot.dcl.vision import split_frame
+from autopilot.race import EXPOSURE, VISION_TIME_LIMIT, _end, _link
 from autopilot.sim.rotorpy_link import DT, MAX_THRUST_TO_WEIGHT, RotorpyLink
+from autopilot.sim.scenery import Scenery
+from autopilot.sim.sensors import Sensors
 from autopilot.types import Command
 
 FRAME_STEPS = 4
@@ -56,11 +64,26 @@ def _rate(times):
 
 def _send_telemetry(mav, obs):
     usec = round(obs.time * 1e6)
-    w, x, y, z = obs.attitude
-    yaw, pitch, roll = Rotation.from_quat([x, y, z, w]).as_euler("ZYX")
-    mav.attitude_send(usec // 1000, roll, pitch, yaw, *obs.gyro)
+    if obs.attitude is not None:
+        w, x, y, z = obs.attitude
+        yaw, pitch, roll = Rotation.from_quat([x, y, z, w]).as_euler("ZYX")
+        mav.attitude_send(usec // 1000, roll, pitch, yaw, *obs.gyro)
     # fields_updated: accelerometer and gyro only
     mav.highres_imu_send(usec, *obs.accel, *obs.gyro, 0, 0, 0, 0, 0, 0, 0, 0b111111)
+
+
+def _receive(telemetry, heartbeats, commands):
+    """Note the times of what has arrived; return the newest valid command, or None."""
+    command = None
+    for msg in telemetry.messages():
+        if msg.get_type() == "HEARTBEAT":
+            heartbeats.append(time.perf_counter())
+        elif msg.get_type() == "SET_ATTITUDE_TARGET" and msg.type_mask == 128:
+            rates = (msg.body_roll_rate, msg.body_pitch_rate, msg.body_yaw_rate)
+            if all(map(math.isfinite, (msg.thrust, *rates))):
+                command = Command(min(max(msg.thrust, 0.0), 1.0), rates)
+                commands.append(time.perf_counter())
+    return command
 
 
 def run(seconds, seed, host, mavlink_port, vision_port):
@@ -76,14 +99,7 @@ def run(seconds, seed, host, mavlink_port, vision_port):
     while link.steps < round(seconds / DT):
         # A step that is already due runs at once, which catches up after a delay.
         time.sleep(max(0.0, start + (link.steps + 1) * DT - time.perf_counter()))
-        for msg in telemetry.messages():
-            if msg.get_type() == "HEARTBEAT":
-                heartbeats.append(time.perf_counter())
-            elif msg.get_type() == "SET_ATTITUDE_TARGET" and msg.type_mask == 128:
-                rates = (msg.body_roll_rate, msg.body_pitch_rate, msg.body_yaw_rate)
-                if all(map(math.isfinite, (msg.thrust, *rates))):
-                    command = Command(min(max(msg.thrust, 0.0), 1.0), rates)
-                    commands.append(time.perf_counter())
+        command = _receive(telemetry, heartbeats, commands) or command
         obs = link.step(command)
         if link.steps % HEARTBEAT_STEPS == 1:
             telemetry.mav.heartbeat_send(
@@ -106,14 +122,98 @@ def run(seconds, seed, host, mavlink_port, vision_port):
     }
 
 
+def race(seed, host, mavlink_port, vision_port, track=None, look=None, attitude=True):
+    """Serve one race, which the drone starts with the first command; return the summary."""
+    cv2.setNumThreads(1)
+    course = tracks.track(track, seed)[1] if track else random_course(seed)
+    link = _link(seed, course)
+    sensors = Sensors(seed)
+    scenery = Scenery(seed, EXPOSURE, look=look)
+    tracker = Tracker(course)
+    telemetry = _Udp((host, mavlink_port))
+    vision = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+    def draw(*view):
+        return cv2.imencode(".jpg", scenery.draw(*view))[1].tobytes()
+
+    command = reason = frame_time = None
+    commands, heartbeats = [], []
+    frames = steps = 0
+    late = 0.0
+    obs = link.observe()
+    with ThreadPoolExecutor(1) as pool:  # drawing must not hold up the physics
+        start = time.perf_counter()
+        while not reason:
+            wait = start + (steps + 1) * DT - time.perf_counter()
+            late = max(late, -wait)
+            time.sleep(max(0.0, wait))
+            steps += 1
+            received = _receive(telemetry, heartbeats, commands)
+            if received:
+                command = received
+            if command:
+                before = obs.exact.position
+                obs = link.step(command)
+                event = tracker.update(before, obs.exact.position)
+                reason = _end(event, tracker, obs.time, VISION_TIME_LIMIT)
+                true = obs
+            else:  # on the ground the specific force is gravity's
+                true = replace(obs, accel=np.array([0.0, 0.0, -9.81]))
+            image = None
+            if steps % FRAME_STEPS == 0:
+                gates = () if sensors.gates_hidden(obs.time) else course.gates
+                image = pool.submit(draw, gates, obs.exact.position, obs.attitude)
+            sensed = sensors.observe(replace(true, time=steps * DT), image)
+            if not attitude:
+                sensed = replace(sensed, attitude=None)
+            if steps % HEARTBEAT_STEPS == 1:
+                telemetry.mav.heartbeat_send(
+                    mavlink.MAV_TYPE_QUADROTOR, mavlink.MAV_AUTOPILOT_GENERIC, 0, 0, 0
+                )
+            _send_telemetry(telemetry.mav, sensed)
+            if sensed.frame_time != frame_time:
+                frame_time = sensed.frame_time
+                jpeg = sensed.frame.result()
+                for packet in split_frame(jpeg, frames, round(frame_time * 1e9)):
+                    vision.sendto(packet, (host, vision_port))
+                frames += 1
+    telemetry.socket.close()
+    vision.close()
+    return {
+        "frames_sent": frames,
+        "commands_received": len(commands),
+        "command_rate_hz": _rate(commands),
+        "heartbeat_rate_hz": _rate(heartbeats),
+        "reason": reason,
+        "gates": tracker.next_gate,
+        "time": obs.time,
+        "late_ms": 1000 * late,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--seconds", type=float, required=True)
+    parser.add_argument("--seconds", type=float)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--mavlink-port", type=int, default=14550)
     parser.add_argument("--vision-port", type=int, default=5600)
-    print(json.dumps(run(**vars(parser.parse_args()))))
+    parser.add_argument("--race", action="store_true", help="fly one race")
+    parser.add_argument("--track", choices=sorted(tracks.TRACKS), help="race on a competition track")
+    parser.add_argument("--look", choices=("red",), help="red gates before a dark world")
+    parser.add_argument("--no-attitude", dest="attitude", action="store_false",
+                        help="send no ATTITUDE messages")
+    args = vars(parser.parse_args())
+    seconds = args.pop("seconds")
+    if args.pop("race"):
+        summary = race(**args)
+    else:
+        if seconds is None:
+            parser.error("--seconds is required without --race")
+        if args.pop("track") or args.pop("look") or not args.pop("attitude"):
+            parser.error("--track, --look and --no-attitude need --race")
+        summary = run(seconds, **args)
+    print(json.dumps(summary))
 
 
 if __name__ == "__main__":
