@@ -9,6 +9,7 @@ from scipy.spatial.transform import Rotation
 
 from autopilot.camera import HEIGHT, WIDTH, project
 from autopilot.course import OPENING, Course, Gate, Tracker, random_course
+from autopilot.estimator import KnownGate
 from autopilot.line import LineController
 from autopilot.pilot import VisionPilot
 from autopilot.sim.rotorpy_link import RotorpyLink
@@ -696,6 +697,48 @@ def test_a_forgotten_gate_leaves_the_line():
     assert ahead(rails.pilot) == []
     # As without the line: it looks to the sides.
     assert abs(last[-1].body_rates[2]) == 0.8
+
+
+def on_a_line(*places):
+    """A pilot 7.3 m past its first gate at 8 m/s on the line to these; and a way to step it."""
+    pilot = VisionPilot(StandIn(), speed=10.0, line=True)
+    level = RotorpyLink(START, 0.0).observe()
+    pilot.sense(level)
+    pilot._frame_time = 0.0
+
+    gates = {}
+
+    def known(*place):
+        new = KnownGate(np.array([*place, 0.0]), 0.0, 0.0, 1.0, True, seen=30)
+        return gates.setdefault(place, new)
+
+    passed = known(0.0, 0.0)
+    pilot._route, pilot._controller.next_gate = [passed], 1
+    steps = 0
+
+    def step(*places):
+        nonlocal steps
+        pilot.estimator.gates = [passed, *(known(*place) for place in places)]
+        position = np.array([7.3 + 8.0 / 60 * steps, 0.0, 0.0])
+        pilot.estimator.now = lambda: (position.copy(), np.array([8.0, 0.0, 0.0]))
+        steps += 1
+        return pilot.step(dataclasses.replace(level, time=steps / 60, exact=None))
+
+    step(*places)
+    step(*places)
+    return pilot, step
+
+
+def test_a_new_next_gate_behind_the_drone_is_not_counted_as_passed():
+    pilot, step = on_a_line((14.0, 0.0))
+    step((5.5, 0.0))
+    assert ahead(pilot)[0][0] == 5.5 and pilot._controller.next_gate == 1
+
+
+def test_a_new_gate_after_the_next_changes_the_line_at_once():
+    _, step = on_a_line((15.0, 0.0), (24.0, 5.0))  # to the right after the next gate
+    assert step((15.0, 0.0), (24.0, 5.0)).body_rates[0] < -1.0  # so first to the left
+    assert step((15.0, 0.0), (24.0, -5.0)).body_rates[0] > 1.0
 
 
 # Thrust and body rates every second of a flight through three gates of course 0 at 8 m/s.
