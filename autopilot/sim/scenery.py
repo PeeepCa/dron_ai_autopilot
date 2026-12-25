@@ -53,6 +53,7 @@ class Scenery:
         self._place = place
         self._last = None
         self._line = None
+        self._marks = {}
         # A stream of its own: default_rng(seed) is the one that lays out the course.
         self._rng = np.random.default_rng([seed, 3])
         self._pattern = background(self._rng, TEST_STYLES[self._rng.integers(len(TEST_STYLES))])
@@ -83,7 +84,7 @@ class Scenery:
                 # The gate's own numbers, so that its marks are the same in every image.
                 own = int.from_bytes(np.append(gate.center, gate.yaw).tobytes(), "little")
                 red_gate(image, gate, position, attitude,
-                         np.random.default_rng([self._seed, own]))
+                         np.random.default_rng([self._seed, own]), self._marks.setdefault(own, {}))
                 continue
             if self._place:
                 depth = project(gate.center[None], position, attitude)[1][0]
