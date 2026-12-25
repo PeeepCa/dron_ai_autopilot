@@ -12,7 +12,7 @@ The vision pilot flies whole races in real time through the network interface of
 - The stand-in runs in real time. It draws images beside the physics, so that drawing does not hold up telemetry.
 - Every motion sample reaches the pilot, not only the newest one before a command.
 - The pilot keeps sending commands at 60 Hz while the detector works on an image.
-- Without attitude messages the pilot works out the attitude itself: from gravity while it stands still, then from the gyroscope, corrected by the gates it sees. The yaw at the start is known: zero on random courses, the start yaw of the track on a competition track.
+- Without attitude messages the pilot works out the attitude itself: from gravity while it stands still, then from the gyroscope, corrected by the gates it sees. The yaw at the start is known.
 - The blue band in the look `red` is the track line, as in the video of the official simulator: it leads from the start through the lower part of every gate opening. The detector must find the gates behind and around it, so it is trained again on the Jetson (at most 3 runs of 45 minutes at 50 W). The pilot does not steer by the line yet.
 - If attitude messages arrive, they are used as before.
 
