@@ -1,4 +1,4 @@
-"""Races by seed: `python -m autopilot.race [--vision [--speed V] [--gpu] [--no-attitude] [--place NAME | --track NAME --look red]] [--start N] --seeds N`."""
+"""Races by seed: `python -m autopilot.race [--vision [--line] [--speed V] [--gpu] [--no-attitude] [--place NAME | --track NAME --look red]] [--start N] --seeds N`."""
 
 import argparse
 import multiprocessing
@@ -83,7 +83,7 @@ def fly(seed, controller=None, on_step=None):
 
 
 def fly_by_vision(seed, detector=None, on_step=None, speed=None, place=None, track=None,
-                  look=None, attitude=True):
+                  look=None, attitude=True, line=False):
     """One race by images and motion samples; exact state only feeds the simulator and score.
 
     Without `attitude` the drone first stands still and the pilot gets none; the result's time
@@ -101,7 +101,7 @@ def fly_by_vision(seed, detector=None, on_step=None, speed=None, place=None, tra
     scenery = Scenery(seed, 0.0 if speed is None else EXPOSURE, place, look)
     tracker = Tracker(course)
     pilot = VisionPilot(detector, speed=CRUISE if speed is None else speed,
-                        layout=layout, start_yaw=course.start_yaw)
+                        layout=layout, start_yaw=course.start_yaw, line=line)
     obs = link.observe()
     reason = frame_time = None
     worst, image_times = 0.0, []
@@ -140,9 +140,9 @@ def fly_by_vision(seed, detector=None, on_step=None, speed=None, place=None, tra
                         worst, error, 1000 * float(np.median(image_times)))
 
 
-def _fly_on_gpu(seed, speed, track, look, attitude):
+def _fly_on_gpu(seed, speed, track, look, attitude, line):
     return fly_by_vision(seed, detector=Detector(gpu=True), speed=speed, track=track, look=look,
-                         attitude=attitude)
+                         attitude=attitude, line=line)
 
 
 def main(argv=None):
@@ -150,7 +150,9 @@ def main(argv=None):
     parser.add_argument("--seeds", type=int, required=True, help="fly N seeds")
     parser.add_argument("--start", type=int, default=0, help="the first seed")
     parser.add_argument("--vision", action="store_true", help="fly by images and motion samples")
-    parser.add_argument("--speed", type=float, help="top speed in m/s, 2 to 8, with 10 ms exposure")
+    parser.add_argument("--line", action="store_true", help="fly the racing line")
+    parser.add_argument("--speed", type=float,
+                        help="top speed in m/s, 2 to 8 (12 with --line), with 10 ms exposure")
     parser.add_argument("--gpu", action="store_true", help="run the detector with CUDA")
     parser.add_argument("--place", metavar="NAME", help="race in the 3D scan of a real place")
     parser.add_argument("--track", choices=sorted(tracks.TRACKS), help="race on a competition track")
@@ -162,8 +164,11 @@ def main(argv=None):
         parser.error("--seeds must be at least 1")
     if args.start < 0:
         parser.error("--start must be at least 0")
-    if args.speed is not None and not (args.vision and 2 <= args.speed <= 8):
-        parser.error("--speed needs --vision and must be from 2 to 8")
+    if args.line and not args.vision:
+        parser.error("--line needs --vision")
+    top = 12 if args.line else 8
+    if args.speed is not None and not (args.vision and 2 <= args.speed <= top):
+        parser.error(f"--speed needs --vision and must be from 2 to {top}")
     if args.gpu and not args.vision:
         parser.error("--gpu needs --vision")
     for option, value in (("--track", args.track), ("--look", args.look)):
@@ -192,11 +197,12 @@ def main(argv=None):
     race = fly
     if args.vision:
         race = partial(_fly_on_gpu if args.gpu else fly_by_vision, speed=args.speed,
-                       track=args.track, look=args.look, attitude=not args.no_attitude)
+                       track=args.track, look=args.look, attitude=not args.no_attitude,
+                       line=args.line)
     if place:
         # The scan is on the graphics chip: the seeds are flown here, one after another.
         race = partial(fly_by_vision, detector=Detector(gpu=True) if args.gpu else None,
-                       speed=args.speed, place=place)
+                       speed=args.speed, place=place, line=args.line)
 
     finished, image_times, times = 0, [], []
     seeds = range(args.start, args.start + args.seeds)

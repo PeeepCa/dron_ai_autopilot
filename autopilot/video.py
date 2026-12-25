@@ -1,4 +1,4 @@
-"""One race filmed from the drone: `python -m autopilot.video --seed N --out FILE.mp4 [--detect | --vision [--speed V] [--place NAME | --track NAME --look red]]`."""
+"""One race filmed from the drone: `python -m autopilot.video --seed N --out FILE.mp4 [--detect | --vision [--line] [--speed V] [--place NAME | --track NAME --look red]]`."""
 
 import argparse
 import sys
@@ -108,7 +108,7 @@ def record(seed, path, detector=None):
 
 
 def record_vision(seed, path, detector=None, speed=None, place=None, track=None,
-                  look=None):
+                  look=None, line=False):
     """Fly one race by vision into an MP4; returns its race.VisionResult and the frame count."""
     writer = _writer(path)
     if track:
@@ -142,7 +142,7 @@ def record_vision(seed, path, detector=None, speed=None, place=None, track=None,
         frames += 1
 
     result = race.fly_by_vision(seed, detector=detector or Detector(), on_step=film, speed=speed,
-                                place=place, track=track, look=look)
+                                place=place, track=track, look=look, line=line)
     writer.release()
     return result, frames
 
@@ -154,13 +154,18 @@ def main(argv=None, detector=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--detect", action="store_true", help="draw the gates the detector finds")
     mode.add_argument("--vision", action="store_true", help="film a flight by vision")
-    parser.add_argument("--speed", type=float, help="top speed in m/s, 2 to 8, with 10 ms exposure")
+    parser.add_argument("--line", action="store_true", help="fly the racing line")
+    parser.add_argument("--speed", type=float,
+                        help="top speed in m/s, 2 to 8 (12 with --line), with 10 ms exposure")
     parser.add_argument("--place", metavar="NAME", help="race in the 3D scan of a real place")
     parser.add_argument("--track", choices=sorted(tracks.TRACKS), help="race on a competition track")
     parser.add_argument("--look", choices=("red",), help="red gates before a dark world")
     args = parser.parse_args(argv)
-    if args.speed is not None and not (args.vision and 2 <= args.speed <= 8):
-        parser.error("--speed needs --vision and must be from 2 to 8")
+    if args.line and not args.vision:
+        parser.error("--line needs --vision")
+    top = 12 if args.line else 8
+    if args.speed is not None and not (args.vision and 2 <= args.speed <= top):
+        parser.error(f"--speed needs --vision and must be from 2 to {top}")
     for option, value in (("--track", args.track), ("--look", args.look)):
         if value and not args.vision:
             parser.error(f"{option} needs --vision")
@@ -187,7 +192,7 @@ def main(argv=None, detector=None):
 
     if args.vision:
         result, frames = record_vision(args.seed, args.out, detector, args.speed, place,
-                                       args.track, args.look)
+                                       args.track, args.look, line=args.line)
     else:
         result, frames = record(args.seed, args.out, detect)
     print(f"seed {result.seed}: {result.reason}, {result.gates} gates in {result.time:.2f} s, "
