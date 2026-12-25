@@ -57,6 +57,8 @@ class StandIn:
 class Flight:
     """RotorPy, late pictures from a stand-in, and a pilot that gets no exact state."""
 
+    attitude_given = True
+
     def __init__(self, start, yaw, gates=(), **options):
         self.gates = tuple(gates)
         self.link = RotorpyLink(start, yaw)
@@ -79,7 +81,9 @@ class Flight:
             self.pictures.append((step, frame, obs.time))
         while self.pictures and self.pictures[0][0] <= step - LATE:
             self.newest = self.pictures.popleft()[1:]
-        return dataclasses.replace(obs, frame=self.newest[0], frame_time=self.newest[1], exact=None)
+        given = obs.attitude if self.attitude_given else None
+        return dataclasses.replace(obs, attitude=given, frame=self.newest[0], frame_time=self.newest[1],
+                                   exact=None)
 
     def step(self, obs=None):
         """One physics step; returns the true positions before and after it."""
@@ -372,3 +376,63 @@ def test_keeps_the_order_of_a_layout_although_a_later_gate_is_nearer():
     flight, course = layout_flight((far, near), np.array([0.0, -0.4, 0.2]))
     pass_gates(flight, Tracker(course), 2, 30.0)
     stops_after(flight, course.gates[1])
+
+
+class Unaided(Flight):
+    """No attitude, a gyroscope with a constant error, and 1 s of standing still first."""
+
+    attitude_given = False
+    STILL = 1.0  # s
+
+    def __init__(self, start, yaw, gates=()):
+        super().__init__(start, yaw, gates, start_yaw=yaw)
+        rest = dataclasses.replace(self.obs, attitude=None, exact=None)
+        for k in range(int(self.STILL * 120)):
+            obs = dataclasses.replace(rest, time=k / 120, gyro=self.BIAS)
+            self.pilot.sense(obs)
+            if k % 2 == 0:
+                self.command = self.pilot.step(obs)
+
+    BIAS = np.array([0.008, -0.007, 0.006])
+
+    def sensed(self):
+        obs = super().sensed()
+        frame_time = None if obs.frame_time is None else obs.frame_time + self.STILL
+        return dataclasses.replace(obs, time=obs.time + self.STILL, frame_time=frame_time,
+                                   gyro=obs.gyro + self.BIAS)
+
+
+def test_holds_its_place_and_heading_without_an_attitude():
+    flight = Unaided(START, 2.0)
+    # The gyroscope's error cannot be told without gates, so the drone drifts off in the end.
+    while flight.obs.time < 2.0:
+        position = flight.step()[1]
+        assert np.linalg.norm(position - START) < 1.0
+    w, x, y, z = flight.obs.attitude
+    assert Rotation.from_quat([x, y, z, w]).as_euler("ZYX")[0] == pytest.approx(2.0, abs=0.1)
+
+
+def test_passes_three_gates_without_an_attitude():
+    course = random_course(0)
+    flight = Unaided(course.start, course.start_yaw, course.gates)
+    pass_gates(flight, Tracker(course), 3, 20.0)
+
+
+# Thrust and body rates 0.5, 1.0 and 1.5 s into the flight below.
+BEFORE = [
+    (0.3464304323341574, 0.18398028829391913, -4.484892047230226, 0.22111154073541955),
+    (0.302063998403824, 0.15174303474601425, 0.6541892267142536, 0.050638552956650984),
+    (0.26326130166313416, -0.04561623556070898, 0.16324055856771702, 0.08312751676780959),
+]
+
+
+def test_with_an_attitude_the_commands_are_as_before():
+    # Figures from before T68.
+    gate = Gate(np.array([9.0, 1.5, -2.5]), 0.2)
+    flight = Flight(START, 0.0, [gate], start_yaw=1.0)  # unused when attitudes are given
+    commands = []
+    while flight.obs.time < 1.5:
+        flight.step()
+        if flight.link.steps % 60 == 0:
+            commands.append((flight.command.thrust, *flight.command.body_rates))
+    np.testing.assert_allclose(commands, BEFORE, rtol=0, atol=1e-9)
