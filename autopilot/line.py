@@ -3,8 +3,13 @@
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
-DROP, DOWN, UP = 0.4, 5.0, 12.0
+from autopilot.controller import HOVER_THRUST, MAX_RATE, Controller, G
+from autopilot.course import OPENING
+from autopilot.types import Command
+
+DROP, DOWN, UP = 0.4, 4.0, 12.0
 INNER, OUTER, NEAR = 0.4, 1.95, 0.45
 MIN_SPEED, BLIND_SPEED = 2.0, 7.0
 ANGLES = np.radians([-40, -20, 0, 20, 40])
@@ -15,6 +20,19 @@ FINE = ((TIMES[1] / TIMES[0]) ** np.array([-0.75, -0.5, -0.25, 0.0], np.float32)
 # Longer durations tried when the quickest one does not pass the full check.
 LONGER = np.array([1.0, 1.1, 1.2, 1.4, 1.8])
 S = np.linspace(0, 1, 401)
+# LineController. Speeds in m/s and the position and velocity gains at them.
+GAIN_SPEEDS, KP, KV = (10.0, 12.0), (12.0, 16.0), (7.0, 8.0)
+KI, MAX_BIAS = 8.0, 6.0  # 1/s^3, m/s^2
+LINE_TILT = np.radians(62)
+LINE_RATE = np.array([*MAX_RATE[:2], 4.0])  # rad/s
+K_LINE_YAW = 6.0  # 1/s
+WINDOW = (0.0, 0.1, 0.2, 0.3)  # s ahead on the line, for its mean acceleration
+DRAG, LIFT = 0.25, 0.027  # 1/s and 1/m, of the simulated drone in fast flight
+HORIZON = 3  # gates
+OFF, MISSED = 1.5, 3.0  # m from the line, and from a gate the line has left
+END, LATE = 0.15, 0.3  # s before a gate: only follow, no search for a quicker line
+STRETCH, BETTER = 1.3, 0.9
+AGAIN, RETRY = 0.2, 0.1  # s
 # Position at S from the offset and t times the two velocities.
 BASIS = np.stack([3 * S**2 - 2 * S**3, S**3 - 2 * S**2 + S, S**3 - S**2], 1)
 SLOPE = np.stack([6 * S - 6 * S**2, 3 * S**2 - 4 * S + 1, 3 * S**2 - 2 * S], 1)
@@ -153,3 +171,180 @@ def plan(position, velocity, gates, speed, acceleration, passed=None, complete=T
     velocities = np.array([choices[i + 1][n] for i, n in enumerate(chain)], float)
     times = tuple(float(costs[i][nodes[i], nodes[i + 1]]) for i in range(len(legs)))
     return Plan(velocities, times)
+
+
+class LineController(Controller):
+    """Tracks a point that runs along the planned line; without one, flies as Controller."""
+
+    def __init__(self, course, speed=10.0):
+        super().__init__(course, speed=speed)
+        self.complete = True
+        self.max_tilt = LINE_TILT
+        self.k_att[2] = K_LINE_YAW
+        self.bias = np.zeros(3)
+        self.position = None  # of the last step
+        self.short = False  # of the next gate's plane at the last step
+        self.ref = None  # position and velocity on the line
+        self.curve = None  # accelerations at both ends and time left, to gates[target]
+        self.next_leg = None  # accelerations and time of the leg after that
+        self.target = 0
+        self.wait = 0.0  # before plan may be asked again
+
+    def step(self, obs):
+        if obs.exact is None:
+            return super().step(obs)
+        position, velocity = obs.exact.position, obs.exact.velocity
+        dt = 0.0 if self.time is None else obs.time - self.time
+        self.wait -= dt
+        self._count(position)
+        if self.next_gate >= len(self.gates):
+            self.ref = None
+            return super().step(obs)
+        if self.ref is not None:
+            self._advance(dt)
+            if self._lost(position):
+                self.ref = None
+        if self.ref is None:
+            self.target, self.curve = self.next_gate, None
+        if self.target < len(self.gates):
+            self._steer(position, velocity)
+        if self.ref is None:
+            return super().step(obs)
+        self.time = obs.time
+        return self._track(obs, dt)
+
+    def _count(self, position):
+        before, self.position = self.position, position.copy()
+        if before is None or self.next_gate >= len(self.gates):
+            return
+        gate = self.gates[self.next_gate]
+        axis = np.array([np.cos(gate.yaw), np.sin(gate.yaw), 0.0])
+        a, b = (before - gate.center) @ axis, (position - gate.center) @ axis
+        crossed = self.short and b >= 0
+        self.short = b < 0
+        if not crossed or b - a >= OFF:
+            return
+        # The gate may have moved past the last position since then.
+        part = a / (a - b) if a < 0 else 1.0
+        offset = before + part * (position - before) - gate.center
+        if max(abs(offset[1] * axis[0] - offset[0] * axis[1]), abs(offset[2])) < OPENING / 2:
+            self.next_gate += 1
+            self.been_before = False
+
+    def _advance(self, dt):
+        """Move the reference dt along the line, straight on past the last gate."""
+        self.age += dt
+        self.total -= dt
+        p, v = self.ref
+        if self.curve is None:
+            self.ref = p + v * dt, v
+            return
+        a0, a1, left = self.curve
+        h = min(dt, left)
+        jerk = (a1 - a0) / left
+        self.ref = (p + v * h + a0 * h**2 / 2 + jerk * h**3 / 6,
+                    v + a0 * h + jerk * h**2 / 2)
+        self.curve = a0 + jerk * h, a1, left - h
+        if left - h < 1e-3:
+            self.curve = None
+            self.target += 1
+
+    def _lost(self, position):
+        i = self.next_gate
+        return (np.linalg.norm(self.ref[0] - position) > OFF
+                or not i - 1 <= self.target <= i + 1
+                or (self.target < i and self.curve is not None and self.curve[2] > END)
+                or (self.target > i
+                    and np.linalg.norm(position - self.gates[i].center) > MISSED))
+
+    def _steer(self, position, velocity):
+        """Keep the curve on its gate and ask for a new line when there is reason to."""
+        gates = self.gates[self.target:self.target + HORIZON]
+        acceleration = max(self.speed - 3.0, 3.0)
+        left = 0.0 if self.curve is None else self.curve[2]
+        bad = False
+        if left > END:
+            p, v = self.ref
+            a0, a1 = leg(gates[0].center - p, v, self.end_velocity, left)
+            bad = max(np.hypot(*a0[:2]), np.hypot(*a1[:2])) > STRETCH * acceleration
+            if not bad:
+                self.curve = a0, a1, left
+        due = self.curve is None or left > END and (
+            bad or len(gates) != self.known or (left > LATE and self.age >= AGAIN))
+        if self.wait > 0 or not due:
+            if self.curve is None:
+                self.ref = None
+            return
+        p, v = (position, velocity) if self.ref is None else self.ref
+        result = plan(p, v, gates, self.speed, acceleration,
+                      passed=self.gates[self.target - 1] if self.target else None,
+                      complete=self.complete or len(self.gates) > self.target + HORIZON)
+        self.age = 0.0
+        if result is None:
+            self.wait = RETRY
+            if self.curve is None:
+                self.ref = None
+            return
+        total = sum(result.times)
+        if self.curve is None or bad or len(gates) != self.known or total < BETTER * self.total:
+            self.end_velocity, time = result.velocities[0], result.times[0]
+            self.ref = p.copy(), v.copy()
+            self.curve = (*leg(gates[0].center - p, v, self.end_velocity, time), time)
+            self.total, self.known = total, len(gates)
+            self.next_leg = None
+            if len(gates) > 1:
+                v1, time = result.velocities[1], result.times[1]
+                self.next_leg = (*leg(gates[1].center - gates[0].center, self.end_velocity, v1, time), time)
+
+    def _ahead(self, tau):
+        """Acceleration of the line tau s ahead, also past the next gate."""
+        a0, a1, left = self.curve
+        if tau <= left or self.next_leg is None:
+            return a0 + (a1 - a0) * min(tau / left, 1.0)
+        a0, a1, time = self.next_leg
+        return a0 + (a1 - a0) * min((tau - left) / time, 1.0)
+
+    def _track(self, obs, dt):
+        position, velocity = obs.exact.position, obs.exact.velocity
+        w, x, y, z = obs.attitude
+        attitude = Rotation.from_quat([x, y, z, w]).as_matrix()
+        accel = np.zeros(3)
+        if self.curve is not None:
+            accel = np.mean([self._ahead(tau) for tau in WINDOW], axis=0)
+        error = self.ref[0] - position
+        self.bias = np.clip(self.bias + KI * error * dt, -MAX_BIAS, MAX_BIAS)
+        accel = (accel + np.interp(self.speed, GAIN_SPEEDS, KP) * error
+                 + np.interp(self.speed, GAIN_SPEEDS, KV) * (self.ref[1] - velocity) + self.bias)
+
+        flat = velocity * [1.0, 1.0, 0.0]
+        accel = accel + DRAG * flat + [0.0, 0.0, LIFT * flat @ flat]
+        force = accel - [0.0, 0.0, G]
+        force[2] = min(force[2], -0.4 * G)
+        side = np.linalg.norm(force[:2])
+        limit = -force[2] * np.tan(self.max_tilt)
+        if side > limit:
+            force[:2] *= limit / side
+        thrust = -force @ attitude[:, 2] / G * HOVER_THRUST
+
+        look = self.gates[self.next_gate].center - position
+        if np.linalg.norm(look) < 1.0 + 0.25 * np.linalg.norm(velocity):
+            after = self.next_gate + 1
+            look = self.gates[after].center - position if after < len(self.gates) else velocity
+        heading = np.arctan2(attitude[1, 0], attitude[0, 0])
+        if np.linalg.norm(look[:2]) > 1.5:
+            heading = np.arctan2(look[1], look[0])
+        down = -force / np.linalg.norm(force)
+        return Command(float(np.clip(thrust, 0.08, 0.9)), self._rates(attitude, down, heading))
+
+    def _rates(self, attitude, down, heading):
+        """As Controller's, but a turn about down does not disturb the tilt."""
+        right = np.cross(down, [np.cos(heading), np.sin(heading), 0.0])
+        right /= np.linalg.norm(right)
+        target = np.column_stack([np.cross(right, down), right, down])
+        error = Rotation.from_matrix(attitude.T @ target)
+        # First the turn that only tilts, then what is left about down.
+        x, y, z = error.as_matrix()[:, 2]
+        side = max(np.hypot(x, y), 1e-9)
+        tilt = np.arctan2(side, z) / side * np.array([-y, x, 0.0])
+        yaw = (Rotation.from_rotvec(tilt).inv() * error).as_rotvec()[2]
+        return tuple(np.clip(self.k_att * [*tilt[:2], yaw], -LINE_RATE, LINE_RATE).tolist())
