@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from autopilot.course import Course, Gate
+from autopilot.course import Course, Gate, wide_course
 
 # The first online qualifier. Source: github.com/click-b8/ai-grandprix-, course_gates_cm.json
 # (MIT): the spawn and the gates in cm, x ahead, y right, z up, flown towards -x; read out of the
@@ -47,12 +47,17 @@ TRACKS = {
               for east, north, height, heading in _CALIFORNIA)),
 }
 
+NAMES = tuple(sorted((*TRACKS, "wide")))
+
 
 def track(name, seed):
     """The rough layout (gates from the start) and the course, whose gates the seed moves.
 
     Up to 0.5 m sideways, 0.2 m in height and 0.08 rad; passes at one place move together.
+    "wide" has no layout (None): its course is `wide_course(seed)`.
     """
+    if name == "wide":
+        return None, wide_course(seed)
     start, gates = TRACKS[name]
     rng = np.random.default_rng([seed, 4])
     moves, moved = {}, []
