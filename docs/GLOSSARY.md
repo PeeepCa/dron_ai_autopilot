@@ -5,12 +5,12 @@ One line per project term, so agents and humans use the same words:
 `- <term>: <meaning in this project>`
 
 - official simulator: the AI Grand Prix simulator that qualification runs on; we do not have it in this repository
-- stand-in: our own server that imitates the official simulator's UDP interface, with RotorPy physics behind it
+- stand-in: our own server that imitates the official simulator's UDP interface, with RotorPy physics behind it; it flies the check and, in real time, races
 - dcl: package name for everything that speaks the official simulator's interface
 - autopilot: any object with `step(Observation) -> Command`
-- Observation: what the autopilot gets each step: IMU, attitude, optional camera frame, optional exact state
+- Observation: what the autopilot gets each step: IMU, optional attitude, optional camera frame, optional exact state
 - Command: what the autopilot returns: thrust from 0 to 1 and three body rates in rad/s
-- exact state: true position and velocity from our simulator, passed only by the RotorPy link in races, never by the stand-in or client
+- exact state: true position and velocity from our simulator, passed only by the RotorPy link in races; the stand-in uses it to draw and judge but never sends it
 - NED: world axes north, east, down, in metres
 - forward-right-down: body axes; positive pitch raises the nose, positive yaw turns right
 - specific force: what an accelerometer measures, acceleration without gravity; level hover reads [0, 0, -9.81] in body axes
@@ -30,8 +30,8 @@ One line per project term, so agents and humans use the same words:
 - vision yaw: the heading flown through a gate away from the camera; may be opposite to the course's gate yaw
 - found gate: a gate matched to one detection by the evaluation rules in D34
 - false gate: a detection that matches no gate, by the same rules
-- vision pilot: the autopilot that flies on images, motion sensors and attitude only
-- estimate: the vision pilot's own idea of its position, velocity and the gates, in a frame that starts at zero at the start
+- vision pilot: the autopilot that flies on images, motion sensors and, if given, attitude only
+- estimate: the vision pilot's own idea of its attitude, position, velocity and the gates, in a frame that starts at zero at the start
 - sighting: one gate seen in one image, as an offset from the drone and a yaw
 - partial gate: a gate with only 2 or 3 inner corners found
 - known gate: a gate the estimate remembers
@@ -47,4 +47,10 @@ One line per project term, so agents and humans use the same words:
 - free air: the parts of a place at least 1.2 m away from scanned things
 - track: a fixed course copied from a real competition layout
 - layout: the rough positions of a track's gates that the pilot knows before the start
-- look: how gates and surroundings are drawn; `red` is like the competition's
+- look: how gates and surroundings are drawn; `red` is like the competition's and has the track line
+- track line: the blue band of the look `red`, from the start through the lower part of every gate opening
+- interface race: a race in which the client flies the stand-in over UDP in real time
+- skipped image: an image the stand-in never draws because 3 are still unfinished; not a lost frame
+- late: how far the stand-in's physics falls behind real time; over 100 ms the race does not count
+- racing line: a smooth, quick path through the next gates, planned by the pilot itself; not the blue track line
+- leg: the part of the racing line from one gate to the next, a curve whose acceleration changes evenly

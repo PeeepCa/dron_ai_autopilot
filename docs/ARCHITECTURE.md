@@ -6,26 +6,29 @@ autopilot/types.py       Observation, Command, Autopilot
 autopilot/course.py      courses, checks; tracks.py
 autopilot/sim/           RotorPy, motor link, errors, scenery, scans
 autopilot/controller.py  steers from position
-autopilot/estimator.py   position, gates from sightings
+autopilot/line.py        racing line
+autopilot/estimator.py   attitude, position, gates
 autopilot/pilot.py       flies by vision
-autopilot/race.py        races; video.py films
+autopilot/race.py        races; video.py
 autopilot/camera.py      projection, gate images
-autopilot/vision/        training, CPU/GPU detector, pose, evaluation
-autopilot/dcl/           official UDP interface
+autopilot/vision/        training, CPU/GPU detector, pose
+autopilot/dcl/           UDP client, stand-in, races
 autopilot/fc/            ArduPilot, Betaflight, races
 models/                  detector
 places/                  scan data
-scripts/                 factory, benchmark
+scripts/                 factory
 ```
 
 ## Core components
 - Autopilot: `step(Observation) -> Command`.
-- Controller: level without exact state.
+- Controllers: level without state.
 
 ## Data flow
 race: RotorPy link -> exact Observation -> controller -> Command -> link
 
-check: real-time stand-in and client; no exact state
+check: stand-in, client
+
+UDP race: stand-in <-> client, pilot
 
 vision race: scenery (scan), sensor errors -> detector -> pose -> estimator -> controller
 

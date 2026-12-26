@@ -8,11 +8,11 @@ The vision pilot flies whole races in real time through the network interface of
 
 - Everything in the earlier specs still holds. Without the new options the races, the images and the results stay the same.
 - The interface is the one in specs/foundation.md (VADR-TS-002, issue 00.02): camera images on UDP 5600, MAVLink 2 on UDP, body rates and thrust back at less than 100 Hz. The client uses only what this interface sends.
-- The stand-in flies the races of our own simulator: random courses and the two competition tracks, both gate looks, changed mass, thrust and drag, sensor errors, blur, and images that arrive 67 ms late. The drone stands still until the first command. The stand-in knows the exact position and alone decides whether the race is finished.
-- The stand-in runs in real time. It draws images beside the physics, so that drawing does not hold up telemetry.
+- The stand-in flies the races of our own simulator: random courses and the two competition tracks, both gate looks, changed mass, thrust and drag, sensor errors, blur, and images that arrive at least 67 ms late. The drone stands still until the first command. The stand-in knows the exact position and alone decides whether the race is finished.
+- The stand-in runs in real time. It draws images beside the physics, so that drawing does not hold up telemetry. If drawing is too slow, images come late or are skipped (at most 10% in a race that counts); the physics may be at most 100 ms late.
 - Every motion sample reaches the pilot, not only the newest one before a command.
 - The pilot keeps sending commands at 60 Hz while the detector works on an image.
-- Without attitude messages the pilot works out the attitude itself: from gravity while it stands still, then from the gyroscope, corrected by the gates it sees. The yaw at the start is known: zero on random courses, the start yaw of the track on a competition track.
+- Without attitude messages the pilot works out the attitude itself: from gravity while it stands still, then from the gyroscope, corrected by the gates it sees. The yaw at the start is known.
 - The blue band in the look `red` is the track line, as in the video of the official simulator: it leads from the start through the lower part of every gate opening. The detector must find the gates behind and around it, so it is trained again on the Jetson (at most 3 runs of 45 minutes at 50 W). The pilot does not steer by the line yet.
 - If attitude messages arrive, they are used as before.
 
