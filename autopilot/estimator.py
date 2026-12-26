@@ -65,12 +65,14 @@ class KnownGate:
 class Estimator:
     """Kalman filter in the drone's own frame, which starts at zero."""
 
-    def __init__(self, layout=(), start_yaw=0.0):
+    def __init__(self, layout=(), start_yaw=0.0, far=False):
         """`layout`: roughly known gates (centre from the start, yaw), in flying order.
 
-        `start_yaw` is used only if no attitude is given.
+        `start_yaw` is used only if no attitude is given. With `far`, gates are taken from up to
+        40 m instead of 25 and may be `far`.
         """
         self.layout = tuple(layout)
+        self._far = far
         self.gates, places = [], {}
         self._slots = {}  # gate index to its number in the state, if that differs
         for index, gate in enumerate(self.layout):
@@ -355,7 +357,7 @@ class Estimator:
                     0,
                     max(6, gate.seen),
                 )
-        elif distance < 40 and all(gap > 3 for gap in gaps):
+        elif distance < (40 if self._far else 25) and all(gap > 3 for gap in gaps):
             size = len(self._x)
             self._x = np.concatenate((self._x, np.zeros(3)))
             self._P = np.pad(self._P, (0, 3))
@@ -364,7 +366,7 @@ class Estimator:
             self.gates.append(
                 KnownGate(
                     seen_at, yaw, frame_time, _yaw_weight(offset, full), bool(full),
-                    far=distance > 15, nearest=distance,
+                    far=self._far and distance > 15, nearest=distance,
                 )
             )
 

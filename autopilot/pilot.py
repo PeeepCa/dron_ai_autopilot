@@ -44,7 +44,9 @@ class VisionPilot:
         With `line`, a LineController flies the racing line; it takes no `tilt_gain`.
         """
         self.detector = detector if detector is not None else Detector()
-        self.estimator = Estimator(layout or (), start_yaw)
+        self._far = not layout and not line  # the search of a track flown without both
+        self._limits = (100.0, 75.0) if self._far else (75.0, 50.0)  # of `way`, in degrees
+        self.estimator = Estimator(layout or (), start_yaw, far=self._far)
         self.looked = None  # the last image looked at, as it was taken
         self.found, self.partials = [], []
         course = Course(np.zeros(3), 0.0, ())
@@ -166,7 +168,7 @@ class VisionPilot:
         if current is not None and np.linalg.norm(current.center - position) <= 3:
             return
 
-        strong = (current is not None and current.seen >= 15
+        strong = (self._far and current is not None and current.seen >= 15
                   and self._frame_time - current.last_seen < 1.5)
         candidates = []
         for gate in self.estimator.gates:
@@ -183,10 +185,10 @@ class VisionPilot:
                 continue
             leg = gate.center - origin
             bearing = np.arctan2(leg[1], leg[0])
-            behind = np.cos(gate.yaw - bearing) < 0  # both sides look the same
+            behind = self._far and np.cos(gate.yaw - bearing) < 0  # both sides look the same
             # The yaw of a far gate is too rough to be judged.
             facing = Gate(gate.center, bearing if gate.far else gate.yaw + np.pi * behind)
-            length = way(facing, origin, heading)
+            length = way(facing, origin, heading, *self._limits)
             if length is not None:
                 # The present choice is kept unless another is 1.5 m nearer.
                 extra = 4 * weak + 4 * (stale and gate.seen < 12) + (0 if gate is current else 1.5)
@@ -207,7 +209,7 @@ class VisionPilot:
         for gate in self.estimator.gates:
             if gate.seen < 8 or any(np.linalg.norm(gate.center - r.center) < 4 for r in route):
                 continue
-            length = way(gate, route[-1].center, route[-1].yaw)
+            length = way(gate, route[-1].center, route[-1].yaw, *self._limits)
             if length is not None:
                 candidates.append((length + (0 if gate in present else 1.5), gate))
         if candidates:
@@ -227,11 +229,11 @@ class VisionPilot:
         """Turn left and right while no next gate is known."""
         self._search += 1
         seconds = self._search / 60
-        if not self.estimator.layout:  # fly on, to see what is farther ahead
+        if self._far:  # fly on, to see what is farther ahead
             self._controller.hold = 10.0 + 8.0 * min(int(seconds / 7), 3)
         if seconds <= 0.7:
             return command
-        if self.estimator.layout:
+        if not self._far:
             turned, rate = seconds % 6, 0.8
         else:  # from the start of the turning, and farther to each side
             turned, rate = (seconds - 0.7) % 6, 1.2
