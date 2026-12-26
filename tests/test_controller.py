@@ -4,6 +4,7 @@ from scipy.spatial.transform import Rotation
 
 from autopilot.controller import K_CROSS, MIN_SPEED, Controller
 from autopilot.course import Course, Gate, Tracker, random_course
+from autopilot.line import LineController
 from autopilot.sim.rotorpy_link import DT, RotorpyLink
 from autopilot.types import Command, ExactState, Observation
 
@@ -229,3 +230,15 @@ def test_does_not_go_round_underneath(past, speed):
 def test_turns_back_near_the_ground_for_a_higher_gate(speed):
     gates = gate_at(10.0, height=2.0), gate_at(18.0, height=2.5, turn=np.pi)
     flies_the_course(Course(START, YAW, gates), speed)
+
+
+@pytest.mark.parametrize("kind", [Controller, LineController])
+def test_hold_sets_how_far_past_the_last_gate_it_stops(kind):
+    controller = kind(ONE_GATE)
+    assert controller.hold == 4.0
+    controller.hold = 18.0
+    sim = RotorpyLink(START, YAW)
+    fly(sim, controller, Tracker(ONE_GATE), 20.0)
+    obs = sim.observe()
+    assert (obs.exact.position - ONE_GATE.gates[0].center) @ FORWARD == pytest.approx(18.0, abs=0.5)
+    assert np.linalg.norm(obs.exact.velocity) < 0.5

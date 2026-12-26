@@ -9,7 +9,7 @@ from scipy.spatial.transform import Rotation
 
 from autopilot.camera import HEIGHT, WIDTH, ned_offsets
 from autopilot.controller import CRUISE, K_TILT, Controller
-from autopilot.course import Course, Gate
+from autopilot.course import Course, Gate, way
 from autopilot.estimator import Estimator
 from autopilot.line import LineController
 from autopilot.types import Command, ExactState
@@ -32,24 +32,6 @@ def _levelled(frame, attitude):
     turn = cv2.getRotationMatrix2D(middle, -np.degrees(roll), 1.0)
     frame = cv2.warpAffine(frame, turn, (WIDTH, HEIGHT), borderMode=cv2.BORDER_REPLICATE)
     return frame, cv2.invertAffineTransform(turn)
-
-
-def _turn(angle):
-    """The angle within half a turn of zero."""
-    return (angle + np.pi) % (2 * np.pi) - np.pi
-
-
-def _way(gate, origin, heading):
-    """Length of the way from origin to the gate, or None if the gate is no way on from there."""
-    leg = gate.center - origin
-    length, bearing = np.linalg.norm(leg), np.arctan2(leg[1], leg[0])
-    if (
-        length > 4
-        and abs(_turn(bearing - heading)) < np.radians(75)
-        and abs(_turn(gate.yaw - bearing)) < np.radians(50)
-    ):
-        return length
-    return None
 
 
 class VisionPilot:
@@ -190,7 +172,7 @@ class VisionPilot:
                 or any(np.linalg.norm(gate.center - p.center) < 4 for p in passed)
             ):
                 continue
-            length = _way(gate, origin, heading)
+            length = way(gate, origin, heading)
             if length is not None:
                 # The present choice is kept unless another is 1.5 m nearer.
                 extra = 4 * weak + 4 * (stale and gate.seen < 12) + (0 if gate is current else 1.5)
@@ -210,7 +192,7 @@ class VisionPilot:
         for gate in self.estimator.gates:
             if gate.seen < 8 or any(np.linalg.norm(gate.center - r.center) < 4 for r in route):
                 continue
-            length = _way(gate, route[-1].center, route[-1].yaw)
+            length = way(gate, route[-1].center, route[-1].yaw)
             if length is not None:
                 candidates.append((length + (0 if gate in present else 1.5), gate))
         if candidates:
@@ -230,6 +212,8 @@ class VisionPilot:
         """Turn left and right while no next gate is known."""
         self._search += 1
         seconds = self._search / 60
+        if not self.estimator.layout:  # fly on, to see what is farther ahead
+            self._controller.hold = 10.0 + 8.0 * min(int(seconds / 7), 3)
         if seconds <= 0.7:
             return command
         side = 1 if seconds % 6 < 1.5 or seconds % 6 >= 4.5 else -1
