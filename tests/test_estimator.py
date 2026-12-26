@@ -284,6 +284,15 @@ def test_three_disagreeing_sightings_in_a_row_move_a_gate():
     assert np.allclose(gate.center, moved, atol=0.3)
 
 
+def test_a_moved_gate_counts_its_nearest_distance_anew():
+    moved = (8.0, 3.5, -1.5)
+    hover = Hover()
+    hover.images(20, OTHER)
+    hover.images(3, moved)
+    (gate,) = hover.estimator.gates
+    assert gate.nearest == pytest.approx(np.linalg.norm(moved))
+
+
 def test_disagreeing_sightings_do_not_move_a_passed_gate():
     hover = Hover()
     hover.images(20, OTHER)
@@ -564,22 +573,23 @@ def test_a_given_attitude_is_the_present_one():
 
 # Position, velocity, accelerometer error and last gate of fly(Estimator(), 0, seconds=8.0).
 BEFORE = [
-    [12.948304948497631, 0.8990371324819248, -0.15661062987590513],
-    [2.1250969499246017, -0.7800297329465687, -0.2831641064909754],
-    [-0.03316528331948493, -0.14121097356928644, -0.16437856381189023],
-    [32.392999105172365, 1.8991674817018809, -0.6742275452334432],
+    [12.942406424392924, 0.8993048243535094, -0.1604254326554601],
+    [2.124370987689008, -0.7744534848665583, -0.29489405805959634],
+    [-0.03282662240013561, -0.1419061984399844, -0.16308817778923154],
+    [21.865976752915422, -1.837251696197427, -1.1464655143512972],
 ]
 
 
 def test_with_an_attitude_the_results_are_as_before():
-    # Figures from before T68. A gyroscope reading beside the attitude changes nothing.
+    # Figures from before T68, taken again without the gates 15 m or farther (T87). A gyroscope
+    # reading beside the attitude changes nothing.
     class Gyro(Estimator):
         def sense(self, time, accel, attitude):
             super().sense(time, accel, attitude, np.array([0.5, -0.4, 0.3]))
 
     def near(frame_time, sightings):
         """Without the far gates, which a flight without a layout now treats differently."""
-        return [s for s in sightings if np.linalg.norm(s[0]) < 22]
+        return [s for s in sightings if np.linalg.norm(s[0]) < 15]
 
     estimator = Gyro()
     fly(estimator, 0, seconds=8.0, extra=near)
@@ -657,13 +667,15 @@ def test_a_far_gate_follows_its_newest_sighting():
     assert np.allclose(gate.center, 33.0 * SIGHT, atol=0.3), gate.center
 
 
-def test_a_far_gate_seen_from_within_25_m_is_far_no_more():
+def test_a_far_gate_seen_from_within_15_m_is_far_no_more():
     hover = Hover()
-    hover.images(3, 30.0 * SIGHT)
-    hover.images(1, 24.0 * SIGHT)
+    hover.images(3, 18.0 * SIGHT)
     (gate,) = hover.estimator.gates
-    assert not gate.far
-    hover.images(1, 27.0 * SIGHT)  # farther again: it stays near
+    hover.images(1, 16.0 * SIGHT)
+    assert gate.far
+    hover.images(1, 14.0 * SIGHT)
+    assert list(hover.estimator.gates) == [gate] and not gate.far
+    hover.images(1, 16.0 * SIGHT)  # farther again: it stays near
     assert not gate.far
 
 
@@ -677,12 +689,32 @@ def test_a_far_gate_does_not_match_a_sighting_over_0_35_of_the_distance_away():
     assert all(gate.far for gate in hover.estimator.gates)
 
 
-def test_a_gate_seen_from_within_25_m_matches_within_3_m_only():
+def test_a_gate_seen_from_within_15_m_matches_within_3_m_only():
     hover = Hover()
-    hover.images(20, 20.0 * SIGHT)
-    hover.images(3, 24.0 * SIGHT)
+    hover.images(20, 14.0 * SIGHT)
+    hover.images(3, 18.0 * SIGHT)
     assert len(hover.estimator.gates) == 2
-    assert not any(gate.far for gate in hover.estimator.gates)
+    assert not hover.estimator.gates[0].far
+
+
+def test_a_gate_measured_a_quarter_too_short_down_to_18_m_stays_one_gate():
+    # Wide seed 1002. The drone flies at a gate 36 m ahead, at 4 m/s after 2 s.
+    estimator = Estimator()
+    gate = np.array([36.0, 3.0, -1.5])
+    x = speed = 0.0
+    for step in range(int(8.0 / DT)):
+        accel = 2.0 if step * DT < 2.0 else 0.0
+        estimator.sense(step * DT, np.array([accel, 0.0, 0.0]) - GRAVITY, LEVEL)
+        if step % EVERY == 0:
+            offset = gate - (x, 0.0, 0.0)
+            if 0.75 * np.linalg.norm(offset) > 18:
+                offset = 0.75 * offset
+            estimator.see(step * DT, [(offset, 0.0, True)])
+        x += speed * DT + accel * DT**2 / 2
+        speed += accel * DT
+    assert np.linalg.norm(gate - (x, 0.0, 0.0)) < 14
+    (known,) = estimator.gates
+    assert np.linalg.norm(known.center - gate) < 0.5, known.center
 
 
 def test_the_gates_of_a_layout_are_never_far():
