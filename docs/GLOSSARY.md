@@ -57,3 +57,5 @@ One line per project term, so agents and humans use the same words:
 - wide course: a random course with 12 gates, legs of 6 to 30 m and sharper turns, flown without a layout
 - far gate: in a flight without layout and line, a known gate never yet seen from within 15 m; its place moves 0.3 of the way to each sighting
 - learned gates: the gates the pilot flew through in a first flight, saw from within 14 m and at least 12 times, in flown order; the layout of the second flight
+- turned gate: a gate behind which the track line stops; it is flown again from its other side
+- stacked gates: two gates on top of each other, 2 to 3.5 m apart in height
