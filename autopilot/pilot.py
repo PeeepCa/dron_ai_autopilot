@@ -66,6 +66,11 @@ class VisionPilot:
     def sense(self, obs):
         self.estimator.sense(obs.time, obs.accel, obs.attitude, obs.gyro)
 
+    def learned(self) -> tuple[Gate, ...]:
+        """The passed gates and the one flown to, in flown order, centres from the start."""
+        route = self._route[: self._controller.next_gate + 1]
+        return tuple(Gate(g.center, g.yaw) for g in route if g.nearest <= 10)
+
     def step(self, obs) -> Command:
         if obs.frame is not None and obs.frame_time != self._arrived:
             self._arrived = obs.frame_time
