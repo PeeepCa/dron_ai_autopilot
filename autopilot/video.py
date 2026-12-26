@@ -1,4 +1,4 @@
-"""One race filmed from the drone: `python -m autopilot.video --seed N --out FILE.mp4 [--detect | --vision [--line] [--speed V] [--place NAME | --track NAME --look red]]`."""
+"""One race filmed from the drone: `python -m autopilot.video --seed N --out FILE.mp4 [--detect | --vision [--line] [--speed V] [--place NAME | --track NAME [--no-layout] --look red]]`."""
 
 import argparse
 import sys
@@ -108,7 +108,7 @@ def record(seed, path, detector=None):
 
 
 def record_vision(seed, path, detector=None, speed=None, place=None, track=None,
-                  look=None, line=False):
+                  look=None, line=False, known=None):
     """Fly one race by vision into an MP4; returns its race.VisionResult and the frame count."""
     writer = _writer(path)
     if track:
@@ -142,7 +142,8 @@ def record_vision(seed, path, detector=None, speed=None, place=None, track=None,
         frames += 1
 
     result = race.fly_by_vision(seed, detector=detector or Detector(), on_step=film, speed=speed,
-                                place=place, track=track, look=look, line=line)
+                                place=place, track=track, look=look, line=line,
+                                known=known)
     writer.release()
     return result, frames
 
@@ -160,6 +161,8 @@ def main(argv=None, detector=None):
     parser.add_argument("--place", metavar="NAME", help="race in the 3D scan of a real place")
     parser.add_argument("--track", choices=tracks.NAMES, help="race on a competition track")
     parser.add_argument("--look", choices=("red",), help="red gates before a dark world")
+    parser.add_argument("--no-layout", action="store_true",
+                        help="do not give the pilot the layout of the --track")
     args = parser.parse_args(argv)
     if args.line and not args.vision:
         parser.error("--line needs --vision")
@@ -171,6 +174,8 @@ def main(argv=None, detector=None):
             parser.error(f"{option} needs --vision")
         if value and args.place is not None:
             parser.error(f"{option} cannot be used with --place")
+    if args.no_layout and not args.track:
+        parser.error("--no-layout needs --track")
     place = None
     if args.place is not None:
         if not args.vision:
@@ -192,7 +197,8 @@ def main(argv=None, detector=None):
 
     if args.vision:
         result, frames = record_vision(args.seed, args.out, detector, args.speed, place,
-                                       args.track, args.look, line=args.line)
+                                       args.track, args.look, line=args.line,
+                                       known=() if args.no_layout else None)
     else:
         result, frames = record(args.seed, args.out, detect)
     print(f"seed {result.seed}: {result.reason}, {result.gates} gates in {result.time:.2f} s, "
