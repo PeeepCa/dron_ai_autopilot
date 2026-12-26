@@ -9,6 +9,8 @@ from scipy.spatial.transform import Rotation
 
 from autopilot.camera import HEIGHT, WIDTH, project
 from autopilot.course import OPENING, Course, Gate, Tracker, random_course
+from autopilot.estimator import KnownGate
+from autopilot.line import LineController
 from autopilot.pilot import VisionPilot
 from autopilot.sim.rotorpy_link import RotorpyLink
 from autopilot.sim.scenery import Scenery
@@ -257,7 +259,7 @@ class Rails:
                 self.at_rest, time=time, accel=np.array([accel, 0.0, -9.81]), exact=None,
                 frame=self.camera.picture(gates, position, self.at_rest.attitude), frame_time=time)
             self.pilot.sense(obs)
-            self.pilot.step(obs)
+            self.command = self.pilot.step(obs)
             self.x += self.speed / 30 + accel / 1800
             self.speed += accel / 30
             self.steps += 1
@@ -366,13 +368,13 @@ def test_a_far_gate_out_of_sight_is_approached_at_full_speed():
     assert rails.flies_to(gate) and rails.pilot._controller.speed == 8.0
 
 
-def layout_flight(planned, moved):
+def layout_flight(planned, moved, **options):
     """A flight past gates that stand `moved` from the layout; also the course as built."""
     built = tuple(Gate(g.center + moved, g.yaw) for g in planned)
     layout = tuple(Gate(g.center - START, g.yaw) for g in planned)
     # A gate listed twice is there once.
     standing = {tuple(g.center): g for g in built}.values()
-    return Flight(START, 0.0, standing, layout=layout), Course(START, 0.0, built)
+    return Flight(START, 0.0, standing, layout=layout, **options), Course(START, 0.0, built)
 
 
 def stops_after(flight, gate, seconds=6.0):
@@ -450,7 +452,7 @@ BEFORE = [
 ]
 
 
-@pytest.mark.parametrize("options", [{}, {"background": False}])
+@pytest.mark.parametrize("options", [{}, {"background": False}, {"line": False}])
 def test_with_an_attitude_the_commands_are_as_before(options):
     # Figures from before T68.
     gate = Gate(np.array([9.0, 1.5, -2.5]), 0.2)
@@ -574,3 +576,187 @@ def test_the_command_of_the_step_that_gets_the_answer_already_uses_it(held):
     assert command.thrust == pytest.approx(expected.thrust, abs=1e-9)
     np.testing.assert_allclose(command.body_rates, expected.body_rates, rtol=0, atol=1e-9)
     assert not held.gave_up
+
+
+def ahead(pilot):
+    """Where the gates the pilot steers to stand, the one flown to first."""
+    controller = pilot._controller
+    return [gate.center + START for gate in controller.gates[controller.next_gate:]]
+
+
+def stand_at(found, *gates):
+    return len(found) == len(gates) and all(
+        np.linalg.norm(centre - gate.center) < 1 for centre, gate in zip(found, gates))
+
+
+def test_the_line_passes_the_gates_of_a_course_it_has_not_been_told():
+    built = random_course(0)
+    course = Course(built.start, built.start_yaw, built.gates[:4])
+    flight = Flight(course.start, course.start_yaw, course.gates, speed=10.0, line=True)
+    tracker = Tracker(course)
+    most = 0
+    while not tracker.finished:
+        assert flight.obs.time < 15.0, f"passed {tracker.next_gate} gates"
+        assert tracker.update(*flight.step()) in (None, "pass"), f"hit at {flight.obs.time:.2f} s"
+        controller = flight.pilot._controller
+        most = max(most, len(controller.gates[controller.next_gate:]))
+    assert isinstance(controller, LineController) and not controller.complete
+    assert most == 2  # the one flown to and one more, never the whole course
+
+
+def test_the_line_flies_a_layout_and_knows_it_whole():
+    planned = (Gate(np.array([9.0, 0.0, -2.0]), 0.0), Gate(np.array([18.0, 3.0, -2.0]), 0.4),
+               Gate(np.array([26.0, 8.0, -2.0]), 0.7))
+    flight, course = layout_flight(planned, np.array([0.3, 0.4, 0.2]), speed=10.0, line=True)
+    pass_gates(flight, Tracker(course), 3, 15.0)
+    controller = flight.pilot._controller
+    assert isinstance(controller, LineController) and controller.complete
+    assert len(controller.gates) == 3
+    stops_after(flight, course.gates[2])
+
+
+# Past the gate of Rails.pass_gate: 8.5 m on, and one more after that.
+FLOWN_TO = Gate(np.array([17.5, -2.0, -2.0]), 0.0)
+AFTER = Gate(np.array([23.5, 3.0, -2.0]), 0.0)
+
+
+def test_the_gate_after_the_next_is_chosen_from_the_next_one():
+    # Both are nearer FLOWN_TO than AFTER, 7.8 m, is, but are no way on from it.
+    aside = Gate(np.array([17.0, 4.0, -2.0]), np.radians(80))  # 81 degrees off its axis
+    turned = Gate(np.array([22.0, -4.5, -2.0]), np.radians(60))  # its yaw 83 degrees off the way
+    rails = Rails(speed=8.0, line=True)
+    rails.pass_gate()
+    rails.run(32, (FLOWN_TO, aside, turned))
+    rails.run(7, (FLOWN_TO, aside, turned, AFTER))
+    assert rails.known(AFTER).seen == 7 and stand_at(ahead(rails.pilot), FLOWN_TO)
+    rails.run(1, (FLOWN_TO, aside, turned, AFTER))
+    assert stand_at(ahead(rails.pilot), FLOWN_TO, AFTER), ahead(rails.pilot)
+    assert len(rails.pilot._controller.gates) == 3  # the passed one stays
+    rails.run(40)  # FLOWN_TO is near and out of sight: the line keeps its speed
+    assert rails.pilot._controller.speed == 8.0
+
+
+@pytest.mark.parametrize("nearer, taken", [(0.8, False), (2.5, True)])
+def test_the_gate_after_the_next_changes_only_for_a_clearly_nearer_one(nearer, taken):
+    first = Gate(np.array([25.0, 2.5, -2.0]), 0.0)  # 8.7 m from FLOWN_TO
+    way = first.center - FLOWN_TO.center
+    length = np.linalg.norm(way)
+    # Nearer by so much, and 4 m to the side of the way to the first.
+    bearing = np.arctan2(way[1], way[0]) - np.arcsin(4.0 / (length - nearer))
+    other = Gate(FLOWN_TO.center + (length - nearer) * np.array([np.cos(bearing), np.sin(bearing), 0.0]),
+                 0.0)
+    rails = Rails(line=True)
+    rails.pass_gate()
+    rails.run(32, (FLOWN_TO, first))
+    assert stand_at(ahead(rails.pilot), FLOWN_TO, first), ahead(rails.pilot)
+    rails.run(20, (FLOWN_TO, first, other))
+    assert stand_at(ahead(rails.pilot), FLOWN_TO, other if taken else first), ahead(rails.pilot)
+
+
+def test_a_next_gate_that_appears_late_is_looked_for_and_flown_to():
+    first = Gate(np.array([9.0, 0.0, -2.0]), 0.0)
+    late = Gate(np.array([21.0, 4.0, -2.0]), 0.3)
+    flight = Flight(START, 0.0, [first, late], speed=8.0, line=True)
+    tracker = Tracker(Course(START, 0.0, (first, late)))
+    appears = [np.inf]
+    flight.seen = lambda time: (first, late) if time >= appears[0] else (first,)
+    pass_gates(flight, tracker, 1, 10.0)
+    appears[0] = flight.obs.time + 3.0
+    yaws = []
+    while flight.obs.time < appears[0]:
+        assert tracker.update(*flight.step()) is None
+        w, x, y, z = flight.obs.attitude
+        yaws.append(Rotation.from_quat([x, y, z, w]).as_euler("ZYX")[0])
+    assert isinstance(flight.pilot._controller, LineController)
+    assert min(yaws) < -np.radians(20) and max(yaws) > np.radians(20)
+    assert np.linalg.norm(flight.obs.exact.position - first.center) < 8.0
+    pass_gates(flight, tracker, 2, appears[0] + 8.0)
+
+
+def test_a_forgotten_gate_leaves_the_line():
+    # Well known and always in sight, but no way on: its frame is turned across.
+    mark = Gate(np.array([17.5, 5.0, -2.0]), np.radians(90))
+    rails = Rails(speed=10.0, line=True)
+    rails.pass_gate()
+    rails.run(32, (FLOWN_TO, AFTER, mark))
+    assert stand_at(ahead(rails.pilot), FLOWN_TO, AFTER), ahead(rails.pilot)
+
+    def commands(count, gates):
+        out = []
+        for _ in range(count):
+            rails.run(1, gates)
+            command = rails.command
+            assert 0.08 <= command.thrust <= 0.9
+            assert (np.abs(command.body_rates) <= (6.0, 6.0, 4.0)).all()
+            out.append(command)
+        return out
+
+    commands(20, (FLOWN_TO, mark))  # AFTER is no longer where it should show
+    assert stand_at(ahead(rails.pilot), FLOWN_TO), ahead(rails.pilot)
+    last = commands(120, (mark,))  # nor is FLOWN_TO
+    assert ahead(rails.pilot) == []
+    # As without the line: it looks to the sides.
+    assert abs(last[-1].body_rates[2]) == 0.8
+
+
+def on_a_line(*places):
+    """A pilot 7.3 m past its first gate at 8 m/s on the line to these; and a way to step it."""
+    pilot = VisionPilot(StandIn(), speed=10.0, line=True)
+    level = RotorpyLink(START, 0.0).observe()
+    pilot.sense(level)
+    pilot._frame_time = 0.0
+
+    gates = {}
+
+    def known(*place):
+        new = KnownGate(np.array([*place, 0.0]), 0.0, 0.0, 1.0, True, seen=30)
+        return gates.setdefault(place, new)
+
+    passed = known(0.0, 0.0)
+    pilot._route, pilot._controller.next_gate = [passed], 1
+    steps = 0
+
+    def step(*places):
+        nonlocal steps
+        pilot.estimator.gates = [passed, *(known(*place) for place in places)]
+        position = np.array([7.3 + 8.0 / 60 * steps, 0.0, 0.0])
+        pilot.estimator.now = lambda: (position.copy(), np.array([8.0, 0.0, 0.0]))
+        steps += 1
+        return pilot.step(dataclasses.replace(level, time=steps / 60, exact=None))
+
+    step(*places)
+    step(*places)
+    return pilot, step
+
+
+def test_a_new_next_gate_behind_the_drone_is_not_counted_as_passed():
+    pilot, step = on_a_line((14.0, 0.0))
+    step((5.5, 0.0))
+    assert ahead(pilot)[0][0] == 5.5 and pilot._controller.next_gate == 1
+
+
+def test_a_new_gate_after_the_next_changes_the_line_at_once():
+    _, step = on_a_line((15.0, 0.0), (24.0, 5.0))  # to the right after the next gate
+    assert step((15.0, 0.0), (24.0, 5.0)).body_rates[0] < -1.0  # so first to the left
+    assert step((15.0, 0.0), (24.0, -5.0)).body_rates[0] > 1.0
+
+
+# Thrust and body rates every second of a flight through three gates of course 0 at 8 m/s.
+THREE_GATES = [
+    (0.4397208936252162, 0.058180630551313464, -0.0037696167539904, -0.0826276107184336),
+    (0.28752193614483385, 0.037620411366597856, -0.0629364165121494, -0.012748342836679428),
+    (0.29549997458802607, -1.8069838021693228, -1.4789871786470203, 0.6066642517413531),
+    (0.36185264141376816, 6.0, 1.3568555281230754, 0.3347957763620929),
+]
+
+
+def test_without_the_line_a_course_gets_the_same_commands_as_before():
+    # Figures from before T77.
+    course = random_course(0)
+    flight = Flight(course.start, course.start_yaw, course.gates[:3], speed=8.0, line=False)
+    commands = []
+    while flight.obs.time < 4.0:
+        flight.step()
+        if flight.link.steps % 120 == 0:
+            commands.append((flight.command.thrust, *flight.command.body_rates))
+    np.testing.assert_allclose(commands, THREE_GATES, rtol=0, atol=1e-9)

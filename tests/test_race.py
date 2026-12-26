@@ -136,8 +136,10 @@ class FakePilot:
     thrust = 0.25
     image_seconds = 0.0
 
-    def __init__(self, detector=None, tilt_gain=10.0, speed=4.0, layout=None, start_yaw=0.0):
+    def __init__(self, detector=None, tilt_gain=10.0, speed=4.0, layout=None, start_yaw=0.0,
+                 line=False):
         self.detector, self.speed, self.layout = detector, speed, layout
+        self.line = line
         self.start_yaw = start_yaw
         self.found, self.partials = [], []
         self.estimator = self
@@ -316,8 +318,9 @@ def vision_results(monkeypatch, failed=(), image_ms=lambda seed: 12.0,
     flown = []
 
     def fake(seed, detector=None, on_step=None, speed=None, place=None, track=None, look=None,
-             attitude=True):
+             attitude=True, line=False):
         assert attitude, "no attitude without the option"
+        assert not line, "a line without the option"
         assert place is None, "a place without --place"
         assert track is None and look is None, "a track or a look without the option"
         flown.append(seed)
@@ -565,8 +568,9 @@ def place_races(monkeypatch, capsys, argv, failed=()):
         return StandInPlace()
 
     def fake(seed, detector=None, on_step=None, speed=None, place=None, track=None, look=None,
-             attitude=True):
+             attitude=True, line=False):
         assert attitude, "no attitude without the option"
+        assert not line, "a line without the option"
         assert track is None and look is None, "a track or a look without the option"
         flights.append((seed, detector, speed, place))
         reason = "gate hit" if seed in failed else "finished"
@@ -692,8 +696,9 @@ def option_races(monkeypatch, capsys, argv):
     flights = []
 
     def fake(seed, detector=None, on_step=None, speed=None, place=None, track=None, look=None,
-             attitude=True):
+             attitude=True, line=False):
         assert attitude, "no attitude without the option"
+        assert not line, "a line without the option"
         assert place is None
         flights.append((seed, detector, speed, track, look))
         return race.VisionResult(seed, "finished", 11, 34.0, 0.4, 0.2, 12.0)
@@ -795,7 +800,8 @@ def test_no_attitude_reaches_every_flight(monkeypatch, capsys, argv):
     flights = []
 
     def fake(seed, detector=None, on_step=None, speed=None, place=None, track=None, look=None,
-             attitude=True):
+             attitude=True, line=False):
+        assert not line, "a line without the option"
         flights.append((seed, attitude))
         return race.VisionResult(seed, "finished", 11, 34.0, 0.4, 0.2, 12.0)
 
@@ -821,3 +827,75 @@ def test_no_attitude_cannot_be_used_with_a_place(monkeypatch, capsys):
     monkeypatch.setattr(race, "Place", lambda name: StandInPlace())
     usage_error(monkeypatch, capsys, ["--vision", "--place", "train", "--no-attitude"],
                 "--no-attitude")
+
+
+# The racing line (T78).
+
+
+@pytest.mark.parametrize("options, line", [({}, False), ({"line": True}, True)])
+def test_racing_line_choice_reaches_the_pilot(monkeypatch, options, line):
+    _, pilot, _ = by_vision(monkeypatch, limit=0.1, **options)
+    assert pilot.line is line
+
+
+def line_races(monkeypatch, capsys, argv):
+    """`main(argv)` with faked flights, detector and place: exit code and each flight's options."""
+    flights = []
+
+    def fake(seed, detector=None, on_step=None, speed=None, place=None, track=None, look=None,
+             attitude=True, line=False):
+        flights.append({"line": line, "speed": speed, "track": track, "look": look,
+                        "attitude": attitude, "gpu": detector is not None,
+                        "place": place is not None})
+        return race.VisionResult(seed, "finished", 11, 34.0, 0.4, 0.2, 12.0)
+
+    monkeypatch.setattr(race, "fly_by_vision", fake)
+    monkeypatch.setattr(race, "Detector", lambda gpu=False: SimpleNamespace(gpu=gpu))
+    monkeypatch.setattr(race, "Place", lambda name: StandInPlace())
+    for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
+        monkeypatch.setenv(name, "1")
+    threads = cv2.getNumThreads()
+    try:
+        code, _ = command_line(monkeypatch, capsys, argv)
+    finally:
+        cv2.setNumThreads(threads)
+    return code, flights
+
+
+@pytest.mark.parametrize("argv, expected", [
+    ([], {}),
+    (["--speed", "2"], {"speed": 2.0}),
+    (["--speed", "8.1"], {"speed": 8.1}),
+    (["--speed", "12"], {"speed": 12.0}),
+    (["--gpu", "--speed", "10", "--track", "california", "--look", "red", "--no-attitude"],
+     {"gpu": True, "speed": 10.0, "track": "california", "look": "red", "attitude": False}),
+    (["--place", "train", "--speed", "10"], {"place": True, "speed": 10.0}),
+])
+def test_racing_line_option_reaches_every_flight(monkeypatch, capsys, argv, expected):
+    code, flights = line_races(
+        monkeypatch, capsys, ["--vision", "--line", "--seeds", "2", *argv])
+    flight = {"line": True, "speed": None, "track": None, "look": None, "attitude": True,
+              "gpu": False, "place": False, **expected}
+    assert code == 0
+    assert flights == [flight] * 2
+
+
+@pytest.mark.parametrize("argv, words", [
+    (["--line"], ["--line", "--vision"]),
+    (["--vision", "--line", "--speed", "1.9"], ["--speed", "2 to 12"]),
+    (["--vision", "--line", "--speed", "12.1"], ["--speed", "2 to 12"]),
+    (["--vision", "--line", "--speed", "nan"], ["--speed", "2 to 12"]),
+    (["--vision", "--speed", "8.1"], ["--speed", "2 to 8"]),
+    (["--vision", "--speed", "12"], ["--speed", "2 to 8"]),
+])
+def test_racing_line_usage_errors(monkeypatch, capsys, argv, words):
+    flown = vision_results(monkeypatch)
+    monkeypatch.setattr(race, "fly", lambda seed: flown.append(seed))
+    monkeypatch.setattr(race, "ProcessPoolExecutor", InlinePool)
+    with pytest.raises(SystemExit) as stop:
+        race.main(["--seeds", "1", *argv])
+    # The last line alone: the usage above it names every option.
+    message = capsys.readouterr().err.strip().splitlines()[-1]
+    assert stop.value.code == 2 and not flown
+    assert "unrecognized" not in message
+    assert all(word in message for word in words), message

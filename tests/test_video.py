@@ -314,7 +314,8 @@ def film_by_vision(tmp_path, monkeypatch, reason, argv=(), speeds=None, roll=0.0
         return put_text(image, text, *args, **kwargs)
 
     def fly_by_vision(seed, detector=None, on_step=None, speed=None, place=None, track=None,
-                      look=None):
+                      look=None, line=False):
+        assert not line, "a line without the option"
         assert place is None, "a place without --place"
         assert track is None and look is None, "a track or a look without the option"
         if speeds is not None:
@@ -506,7 +507,9 @@ def test_vision_video_in_a_place_shows_its_images_and_its_course(tmp_path, monke
 def test_vision_video_passes_the_place_and_the_speed_on(tmp_path, monkeypatch):
     place, flights = StandInPlace(), []
 
-    def fake(seed, detector=None, on_step=None, speed=None, place=None, track=None, look=None):
+    def fake(seed, detector=None, on_step=None, speed=None, place=None, track=None, look=None,
+             line=False):
+        assert not line, "a line without the option"
         assert track is None and look is None, "a track or a look without the option"
         flights.append((seed, speed, place))
         return race.VisionResult(seed, "finished", 2, 5.0, 0.9, 0.5, 5.0)
@@ -597,7 +600,9 @@ def test_vision_video_of_a_track_in_the_red_look(tmp_path, monkeypatch, capsys):
 def test_vision_video_passes_the_track_and_the_look_on(tmp_path, monkeypatch, argv, name, look):
     flights = []
 
-    def fake(seed, detector=None, on_step=None, speed=None, place=None, track=None, look=None):
+    def fake(seed, detector=None, on_step=None, speed=None, place=None, track=None, look=None,
+             line=False):
+        assert not line, "a line without the option"
         flights.append((seed, speed, place, track, look))
         return race.VisionResult(seed, "finished", 6, 5.0, 0.9, 0.5, 5.0)
 
@@ -620,6 +625,67 @@ def test_vision_video_passes_the_track_and_the_look_on(tmp_path, monkeypatch, ar
 def test_video_wrong_use_of_track_or_look_is_a_usage_error(
         tmp_path, monkeypatch, capsys, argv, words):
     monkeypatch.setattr(video, "Place", lambda name: StandInPlace())
+    for name in ("fly", "fly_by_vision"):
+        monkeypatch.setattr(race, name, lambda *a, **k: pytest.fail("flew"))
+    path = tmp_path / "no.mp4"
+    with pytest.raises(SystemExit) as stop:
+        video.main(["--seed", "0", "--out", str(path), *argv], detector=StandIn())
+    message = capsys.readouterr().err.strip().splitlines()[-1]
+    assert stop.value.code == 2 and not path.exists()
+    assert "unrecognized" not in message
+    assert all(word in message for word in words), message
+
+
+# The racing line (T78).
+
+
+class PilotMade(Exception):
+    """Ends a video as soon as its pilot is made."""
+
+
+def pilot_options(monkeypatch, film):
+    """What `film()` gives the VisionPilot; nothing is flown."""
+    made = []
+
+    def make(*args, **kwargs):
+        made.append(kwargs)
+        raise PilotMade
+
+    monkeypatch.setattr(race, "VisionPilot", make)
+    with pytest.raises(PilotMade):
+        film()
+    options, = made
+    return options
+
+
+@pytest.mark.parametrize("options, line", [({}, False), ({"line": True}, True)])
+def test_racing_line_choice_of_record_vision_reaches_the_pilot(
+        tmp_path, monkeypatch, options, line):
+    made = pilot_options(monkeypatch, lambda: video.record_vision(
+        0, tmp_path / "line.mp4", detector=StandIn(), **options))
+    assert made.get("line", False) is line
+
+
+@pytest.mark.parametrize("argv, speed", [
+    ([], pilot.CRUISE), (["--speed", "2"], 2.0), (["--speed", "12"], 12.0),
+])
+def test_racing_line_option_of_the_video_reaches_the_pilot(tmp_path, monkeypatch, argv, speed):
+    made = pilot_options(monkeypatch, lambda: video.main(
+        ["--vision", "--line", "--seed", "0", "--out", str(tmp_path / "line.mp4"), *argv],
+        detector=StandIn()))
+    assert (made["line"], made["speed"]) == (True, speed)
+
+
+@pytest.mark.parametrize("argv, words", [
+    (["--line"], ["--line", "--vision"]),
+    (["--detect", "--line"], ["--line", "--vision"]),
+    (["--vision", "--line", "--speed", "1.9"], ["--speed", "2 to 12"]),
+    (["--vision", "--line", "--speed", "12.1"], ["--speed", "2 to 12"]),
+    (["--vision", "--line", "--speed", "nan"], ["--speed", "2 to 12"]),
+    (["--vision", "--speed", "8.1"], ["--speed", "2 to 8"]),
+    (["--vision", "--speed", "12"], ["--speed", "2 to 8"]),
+])
+def test_racing_line_usage_errors_of_the_video(tmp_path, monkeypatch, capsys, argv, words):
     for name in ("fly", "fly_by_vision"):
         monkeypatch.setattr(race, name, lambda *a, **k: pytest.fail("flew"))
     path = tmp_path / "no.mp4"

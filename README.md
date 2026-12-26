@@ -11,7 +11,7 @@ Please read these first.
 
 - The autopilot flies through gates only in our simulator, directly or through the stand-in. The normal race gets the **exact position** of the drone and the **map of the gates**. The vision race gets no position, and only a rough layout on the [competition tracks](#competition-tracks) (see [Flying by vision](#flying-by-vision)).
 - Through the stand-in, it flies races by vision. It gets no position. The stand-in check is different: there the drone only holds level, and the check tests the connection, timing and message format, not flying.
-- **Flying by vision works only with our simulator.** Its sensor errors are our own assumptions. It is **not proven** with real cameras, real motion blur, a rolling shutter or the official simulator. The normal top speed is 4 m/s; up to 8 m/s is an option (see [Fast flight and GPU](#fast-flight-and-gpu)). There is no learned controller.
+- **Flying by vision works only with our simulator.** Its sensor errors are our own assumptions. It is **not proven** with real cameras, real motion blur, a rolling shutter or the official simulator. The normal top speed is 4 m/s; up to 8 m/s is an option (see [Fast flight and GPU](#fast-flight-and-gpu)), and up to 12 m/s with `--line` (see [Racing line](#racing-line)). There is no learned controller.
 - ArduPilot and Betaflight fly only as programs on the PC, against our physics (see [Flight controllers](#flight-controllers)). No real board has been used.
 - Outside the vision race, the camera pictures of our simulator are plain drawings of gates and IMU data has no noise.
 - On the [competition tracks](#competition-tracks) only the layout is real. The gates are our own drawings, and the physics is ours.
@@ -67,6 +67,7 @@ These commands are for Linux and the Jetson. The video commands in this table ha
 | Fast video | `uv run python -m autopilot.video --vision --speed 8 --seed 0 --out fast.mp4` |
 | Track by vision | `uv run python -m autopilot.race --vision --track california --look red --speed 6 --seeds 4` |
 | Race by vision without attitude | `uv run python -m autopilot.race --vision --no-attitude --speed 6 --seeds 4` |
+| Racing line by vision | `uv run python -m autopilot.race --vision --line --track qualifier1 --look red --speed 12 --seeds 4` |
 | Race through the interface | `uv run python -m autopilot.dcl.race --speed 8 --seeds 4` |
 | Check | `uv run python -m autopilot.dcl.check --seconds 60` |
 | Stand-in | `uv run python -m autopilot.dcl.standin --seconds 5 --seed 0` |
@@ -120,7 +121,7 @@ Details: [specs/fly-by-vision.md](specs/fly-by-vision.md).
 
 ## Fast flight and GPU
 
-- `--speed V` sets the top speed, from 2 to 8 m/s. It needs `--vision`, except in `autopilot.dcl.race`, which always flies by vision and does not check the range. The drone may tilt more at higher speeds (up to 55 degrees at 8 m/s). Pictures are also blurred by the drone's own turning, for an exposure time of 10 ms (**our assumption**). Without `--speed`, the speed is 4 m/s and this blur is off; in `autopilot.dcl.race` it is always on.
+- `--speed V` sets the top speed, from 2 to 8 m/s (to 12 m/s with `--line`). It needs `--vision`, except in `autopilot.dcl.race`, which always flies by vision. The drone may tilt more at higher speeds (up to 55 degrees at 8 m/s, 62 with `--line`). Pictures are also blurred by the drone's own turning, for an exposure time of 10 ms (**our assumption**). Without `--speed`, the speed is 4 m/s and this blur is off; in `autopilot.dcl.race` it is always on.
 - `--gpu` runs the detector with CUDA. It needs `--vision`, except in `autopilot.dcl.race`. It needs the extra `gpu` and Python 3.11 or newer, on Linux. If CUDA cannot be used, the program stops with an error. It was tried only on the Jetson.
 - Both options work with `autopilot.race`, `autopilot.fc.race` and `autopilot.dcl.race`. The video has `--speed` only.
 
@@ -178,6 +179,42 @@ Here the pilot knows the **rough layout** before the start. The real gates stand
 
 Details: [specs/real-tracks.md](specs/real-tracks.md).
 
+## Racing line
+
+Without `--line`, the drone flies from gate to gate. With `--line`, the pilot plans one smooth path through up to 3 gates ahead and follows it, up to 12 m/s. It plans again when a gate appears or moves in its estimate.
+
+`--line` works with `autopilot.race`, `autopilot.video` (both need `--vision`) and `autopilot.dcl.race`. It does not work with `autopilot.fc.race`.
+
+```
+uv run python -m autopilot.race --vision --line --speed 10 --seeds 100
+uv run python -m autopilot.video --vision --line --track california --look red --speed 12 --seed 0 --out line.mp4
+uv run python -m autopilot.dcl.race --line --track qualifier1 --look red --speed 12 --seeds 10
+```
+
+**Measured on a 4-core Linux PC**, tracks with the red look:
+
+| Course | Top speed | `autopilot.race` | Through the interface | Without the line, 8 m/s |
+|---|---|---|---|---|
+| Random | 10 m/s | 95 of 100, 15.1 s | 37 of 40, 15.1 s | 98 of 100, 17.1 s |
+| `qualifier1` | 12 m/s | 10 of 10, 14.4 s | 10 of 10, 14.4 s | 10 of 10, 24.3 s |
+| `california`, one lap | 12 m/s | 10 of 10, 17.5 s | 10 of 10, 17.7 s | 10 of 10, 23.5 s |
+
+- **The line is faster but less safe on random courses**, where the pilot does not know the gates before the start: 8 of these 140 races crashed or got lost.
+- Our limit through the interface was 9 of 10 on seeds 0 to 9. **It was missed: 8 of 10.** Seeds 1000 to 1029 finished 29 of 30.
+- Two causes of the failures: the detector sees a gate too late or not at all, or the drone cannot tilt fast enough for a sharp turn right after a gate.
+
+Without attitude messages (`autopilot.race --vision --line --no-attitude`): `qualifier1` at 12 m/s 9 of 10 in 14.4 s, `california` at 12 m/s 10 of 10 in 17.8 s, but random courses at 10 m/s **only 23 of 30**.
+
+**On a Jetson AGX Orin at 50 W**, through the interface: `qualifier1` at 12 m/s 3 of 3 in 14.3 s, random courses at 10 m/s 2 of 2 in 15.2 s, commands at 59.4 to 59.9 Hz. This was measured shortly before the last change, which lets the drone turn harder after a gate.
+
+**Not proven:**
+
+- Real drones. To follow the path, the pilot uses the drag and lift of our simulated drone.
+- That the official rules allow the way to California's sixth gate: the drone may fly back through the opening of the gate it has just passed.
+- Flight through a flight controller. **It does not work yet:** in a trial at 8 m/s on random courses, ArduPilot finished 0 of 5, crashing before the first gate, and Betaflight 2 of 5. `autopilot.fc.race` therefore has no `--line`.
+
+Details: [specs/racing-line.md](specs/racing-line.md).
+
 ## Races through the interface
 
 `autopilot.dcl.race` flies races the way the official simulator would be flown. It starts the stand-in and the client. They talk only over UDP: camera pictures and motion data one way, body rates and thrust back. It runs in real time.
@@ -216,7 +253,7 @@ uv run python -m autopilot.dcl.race --no-attitude --track california --look red 
 - Its thrust at hover and how it reacts to body rates.
 - That round 2 of 2026 sent no attitude. The specification lists the message; only two teams wrote that it was missing.
 - That the drone stands still before the start and that its heading there is known. Both are our assumptions.
-- More on the Jetson: only five random courses at 6 m/s with attitude messages were flown there. 8 m/s, the tracks and `--no-attitude` were not.
+- More on the Jetson: only five random courses at 6 m/s and the five races with `--line` were flown there, all with attitude messages. `california` and `--no-attitude` were not.
 
 Details: [specs/official-interface.md](specs/official-interface.md).
 
@@ -348,5 +385,6 @@ After `wt-done.sh`, tick the task in `docs/TASKS.md` on `main` and commit.
 - [specs/real-places.md](specs/real-places.md): what the softer braking and real places batch must do
 - [specs/real-tracks.md](specs/real-tracks.md): what the competition tracks batch must do
 - [specs/official-interface.md](specs/official-interface.md): what the batch for races through the interface must do
+- [specs/racing-line.md](specs/racing-line.md): what the racing line batch must do
 - [models/README.md](models/README.md): how the committed model was trained and its figures
 - [DISCLOSURE.md](DISCLOSURE.md): AI tools and open-source software used
