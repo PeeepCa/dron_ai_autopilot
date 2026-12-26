@@ -738,3 +738,59 @@ def test_a_known_gate_keeps_the_shortest_distance_it_was_seen_from():
         hover.images(1, distance * SIGHT)
     (gate,) = hover.estimator.gates
     assert gate.nearest == pytest.approx(9.5)
+
+
+# Stacked gates (T92): one above the other, both seen in the same image, with `far`.
+def stacked(forward, gap):
+    """The lower and the upper gate, `gap` m apart in height."""
+    return np.array([forward, 0.0, -1.2]), np.array([forward, 0.0, -1.2 - gap])
+
+
+@pytest.mark.parametrize("gap", [2.2, 2.7])
+def test_two_stacked_gates_in_one_image_stay_two(gap):
+    low, high = stacked(8.0, gap)
+    hover = Hover(far=True)
+    hover.images(20, low)
+    hover.images(20, low, high)
+    assert len(hover.estimator.gates) == 2
+    assert len(hover.near(low)) == 1 and len(hover.near(high)) == 1
+
+
+def test_the_lower_stacked_gate_is_no_stale_copy_of_the_upper_one():
+    # From over 14 m, so that not being sighted does not count against the lower one.
+    low, high = stacked(14.2, 2.7)
+    hover = Hover(far=True)
+    hover.images(20, low, high)
+    hover.images(30, high)
+    assert len(hover.near(low)) == 1 and len(hover.near(high)) == 1
+
+
+@pytest.mark.parametrize("distance", [8.0, 13.0])
+def test_one_gate_seen_2_5_m_off_stays_one(distance):
+    center = np.array([distance, 0.0, -1.5])
+    hover = Hover(far=True)
+    hover.images(20, center)
+    hover.images(10, center - (0.0, 0.0, 2.5))
+    assert len(hover.estimator.gates) == 1
+
+
+@pytest.mark.parametrize("forward, whole", [(8.0, False), (16.0, True)])
+def test_a_second_gate_partly_seen_or_over_15_m_away_is_not_added(forward, whole):
+    low, high = stacked(forward, 2.7)
+    hover = Hover(far=True)
+    hover.images(20, low)
+    for _ in range(10):
+        for _ in range(EVERY):
+            hover.estimator.sense(hover.step * DT, -GRAVITY, LEVEL)
+            hover.step += 1
+        hover.estimator.see((hover.step - 1) * DT, [(low, 0.0, True), (high, 0.0, whole)])
+    assert len(hover.estimator.gates) == 1
+
+
+@pytest.mark.parametrize("layout", [False, True])
+def test_with_the_line_or_a_layout_stacked_gates_change_nothing(layout):
+    low, high = stacked(8.0, 2.7)
+    hover = Hover(planned(low), far=True) if layout else Hover()
+    hover.images(20, low)
+    hover.images(20, low, high)
+    assert len(hover.estimator.gates) == 1
