@@ -676,8 +676,8 @@ AFTER = Gate(np.array([23.5, 3.0, -2.0]), 0.0)
 
 def test_the_gate_after_the_next_is_chosen_from_the_next_one():
     # Both are nearer FLOWN_TO than AFTER, 7.8 m, is, but are no way on from it.
-    aside = Gate(np.array([16.0, 4.2, -2.0]), np.radians(112))  # 104 degrees off its axis
-    turned = Gate(np.array([22.0, -4.5, -2.0]), np.radians(60))  # its yaw 89 degrees off the way
+    aside = Gate(np.array([17.0, 4.0, -2.0]), np.radians(80))  # 81 degrees off its axis
+    turned = Gate(np.array([22.0, -4.5, -2.0]), np.radians(60))  # its yaw 83 degrees off the way
     rails = Rails(speed=8.0, line=True)
     rails.pass_gate()
     rails.run(32, (FLOWN_TO, aside, turned))
@@ -715,7 +715,7 @@ def test_a_next_gate_that_appears_late_is_looked_for_and_flown_to():
     appears = [np.inf]
     flight.seen = lambda time: (first, late) if time >= appears[0] else (first,)
     pass_gates(flight, tracker, 1, 10.0)
-    appears[0] = flight.obs.time + 5.0  # time to look to the right, then to the left
+    appears[0] = flight.obs.time + 3.0
     yaws = []
     while flight.obs.time < appears[0]:
         assert tracker.update(*flight.step()) is None
@@ -723,13 +723,13 @@ def test_a_next_gate_that_appears_late_is_looked_for_and_flown_to():
         yaws.append(Rotation.from_quat([x, y, z, w]).as_euler("ZYX")[0])
     assert isinstance(flight.pilot._controller, LineController)
     assert min(yaws) < -np.radians(20) and max(yaws) > np.radians(20)
-    assert np.linalg.norm(flight.obs.exact.position - first.center) < 12.0
+    assert np.linalg.norm(flight.obs.exact.position - first.center) < 8.0
     pass_gates(flight, tracker, 2, appears[0] + 8.0)
 
 
 def test_a_forgotten_gate_leaves_the_line():
-    # Well known and always in sight, but no way on: behind FLOWN_TO, and turned from the passed gate.
-    mark = Gate(np.array([16.0, 4.2, -2.0]), np.radians(112))
+    # Well known and always in sight, but no way on: its frame is turned across.
+    mark = Gate(np.array([17.5, 5.0, -2.0]), np.radians(90))
     rails = Rails(speed=10.0, line=True)
     rails.pass_gate()
     rails.run(32, (FLOWN_TO, AFTER, mark))
@@ -750,7 +750,7 @@ def test_a_forgotten_gate_leaves_the_line():
     last = commands(120, (mark,))  # nor is FLOWN_TO
     assert ahead(rails.pilot) == []
     # As without the line: it looks to the sides.
-    assert abs(last[-1].body_rates[2]) == 1.2
+    assert abs(last[-1].body_rates[2]) == 0.8
 
 
 def on_a_line(*places):
@@ -816,13 +816,46 @@ def test_without_the_line_a_course_gets_the_same_commands_as_before():
     np.testing.assert_allclose(commands, THREE_GATES, rtol=0, atol=1e-9)
 
 
-def test_without_a_layout_a_gate_turned_65_degrees_from_the_way_is_flown_to():
+@pytest.mark.parametrize("line", [False, True])
+def test_a_gate_turned_65_degrees_from_the_way_is_flown_to_only_without_the_line(line):
+    # Without a layout.
     way = NEXT.center - np.array([9.0, 0.0, -2.0])  # from the gate of Rails.pass_gate
     turned = Gate(NEXT.center, np.arctan2(way[1], way[0]) + np.radians(65))
-    rails = Rails()
+    rails = Rails(line=line)
     rails.pass_gate()
     rails.run(40, (turned,))
-    assert rails.flies_to(turned)
+    assert stand_at(ahead(rails.pilot), *(() if line else (turned,))), ahead(rails.pilot)
+
+
+# Thrust and body rates every second of a flight on the line without a layout, as batch 9 gave them.
+ON_THE_LINE = [
+    (0.3056602009920487, 7.777542505901898e-10, 0.20688832711130173, -2.3645354734428194e-10),
+    (0.3159617773092097, 5.662125968984365e-08, 0.09091597875090153, -2.6718822504888565e-08),
+    (0.26427884966795373, -1.7566962640456695e-07, -2.0187138364580854, 2.5979114009896882e-08),
+    (0.30373858850227275, 0.8274562458685193, -3.5894518678970853, -1.444617148671167),
+    (0.33624484442532293, 0.011591843148562254, 0.007863568882029236, -0.005462055084941766),
+    (0.31289701984119483, -0.006603967567203878, 0.1701922456196352, -0.0015771946038900093),
+    (0.306092800162144, -0.01652463267494294, -0.6880718770320432, -0.003041765876650464),
+    (0.2707826758767898, 0.028621365762948655, -0.6565165419099208, 0.03183720905444044),
+    (0.25107425594227734, -0.018804268105657575, -0.02921215442483243, 0.8),
+    (0.249407763214785, 0.0003247773387119267, -0.017186852538575614, -0.8),
+]
+
+
+def test_with_the_line_a_gate_sighted_beyond_25_m_changes_no_command():
+    # Figures from the code of batch 9 (8a257fe). The second gate is in sight from the start, 37 m
+    # away; batch 9 takes it only from within 25 m, after it has looked around past the first.
+    gates = (Gate(np.array([9.0, 0.0, -2.0]), 0.0), Gate(np.array([37.0, 3.0, -2.0]), 0.1))
+    flight = Flight(START, 0.0, gates, speed=8.0, line=True)
+    flight.camera.reach = 40
+    tracker = Tracker(Course(START, 0.0, gates))
+    commands = []
+    while flight.obs.time < 10.0:
+        assert tracker.update(*flight.step()) in (None, "pass")
+        if flight.link.steps % 120 == 0:
+            commands.append((flight.command.thrust, *flight.command.body_rates))
+    assert tracker.finished
+    np.testing.assert_allclose(commands, ON_THE_LINE, rtol=0, atol=1e-9)
 
 
 def test_without_a_layout_it_flies_on_while_it_looks_around():
