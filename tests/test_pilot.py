@@ -985,3 +985,202 @@ def test_learned_gates_with_a_layout_are_the_ones_seen():
     assert flight.pilot.learned() == ()  # known from the layout, but not seen
     pass_gates(flight, Tracker(course), 2, 15.0)
     assert_learned(flight.pilot, *course.gates)
+
+
+# The shares of blue behind a gate, for the slopes -0.3 to 0.3; the fourth one is straight on.
+GOES_ON = (0.0, 0.0, 0.0, 0.9, 0.0, 0.0, 0.0)
+STOPS = (0.9, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+# Past the gate of Rails.pass_gate: the second gate, and one 11 m behind it.
+SECOND = Gate(np.array([18.0, 0.0, -2.0]), 0.0)
+ONWARD = Gate(np.array([29.0, 0.0, -2.0]), 0.0)
+
+
+def see_blue(monkeypatch, shares):
+    """Make the pilot find these shares behind every gate; `shares` may depend on the distance."""
+    def fake(frame, attitude, offset, yaw):
+        return list(shares(np.linalg.norm(offset)) if callable(shares) else shares)
+
+    monkeypatch.setattr("autopilot.pilot.blue_beyond", fake, raising=False)
+
+
+def two_passed(**options):
+    """A drone 2 m past SECOND, which it has flown through after the first gate."""
+    rails = Rails(**options)
+    rails.pass_gate()
+    rails.run(60, (SECOND,), 2.25)
+    rails.run(60, (SECOND,), -2.25)
+    return rails
+
+
+def sight(rails, *gates, times=20):
+    """Give the estimator sightings of gates that the camera would not all show."""
+    for _ in range(times):
+        rails.run(1)
+        drone = rails.pilot.estimator.now()[0]
+        rails.pilot.estimator.see((rails.steps - 1) / 30,
+                                  [(g.center - START - drone, g.yaw, True) for g in gates])
+    rails.run(2)
+
+
+def turned_back(rails, gate):
+    """Whether the passed gate is the next one again, to be flown the other way."""
+    known = rails.known(gate)
+    turned = np.cos(known.yaw - gate.yaw) < -0.9
+    assert turned != known.passed
+    if turned:
+        assert rails.flies_to(gate)
+        assert np.cos(rails.pilot._controller.gates[-1].yaw - gate.yaw) < -0.9
+    return turned
+
+
+@pytest.mark.parametrize("degrees, taken", [(25, True), (38, False)])
+def test_the_first_gate_is_at_most_30_degrees_off_the_start_direction(degrees, taken):
+    bearing = np.radians(degrees)
+    gate = Gate(START + 9.0 * np.array([np.cos(bearing), np.sin(bearing), 0.0]), bearing)
+    rails = Rails()
+    rails.run(40, (gate,))
+    assert rails.known(gate).seen == 40
+    assert rails.flies_to(gate) == taken
+
+
+def test_a_nearer_first_gate_too_far_to_the_side_is_not_taken():
+    # Hall: the tenth gate, 38 degrees off, is nearer than the first.
+    bearing = np.radians(38)
+    tenth = Gate(START + 8.0 * np.array([np.cos(bearing), np.sin(bearing), 0.0]), bearing)
+    first = Gate(np.array([12.0, -1.0, -2.0]), 0.0)
+    rails = Rails()
+    rails.run(40, (tenth, first))
+    assert rails.flies_to(first)
+
+
+def test_with_the_line_the_first_gate_may_be_farther_to_the_side():
+    bearing = np.radians(38)
+    gate = Gate(START + 9.0 * np.array([np.cos(bearing), np.sin(bearing), 0.0]), bearing)
+    rails = Rails(line=True)
+    rails.run(40, (gate,))
+    assert stand_at(ahead(rails.pilot), gate), ahead(rails.pilot)
+
+
+def test_no_gate_is_chosen_where_the_line_stops_and_the_last_one_is_turned(monkeypatch):
+    see_blue(monkeypatch, STOPS)
+    rails = two_passed()
+    rails.run(20, (ONWARD,))
+    assert rails.known(ONWARD).seen >= 8
+    assert turned_back(rails, SECOND)
+
+
+def test_a_gate_is_chosen_where_the_line_goes_on(monkeypatch):
+    see_blue(monkeypatch, GOES_ON)
+    rails = two_passed()
+    rails.run(20, (ONWARD,))
+    assert rails.flies_to(ONWARD)
+
+
+def test_after_looking_around_for_6_7_s_the_last_gate_is_turned(monkeypatch):
+    see_blue(monkeypatch, STOPS)
+    rails = two_passed()
+    rails.run(330)  # commands are counted as 1/60 s each
+    assert not turned_back(rails, SECOND)
+    rails.run(90)
+    assert turned_back(rails, SECOND)
+    assert_learned(rails.pilot, Gate(np.array([9.0, 0.0, -2.0]), 0.0), Gate(SECOND.center, np.pi))
+
+
+def test_a_gate_is_turned_only_once(monkeypatch):
+    see_blue(monkeypatch, STOPS)
+    rails = two_passed()
+    rails.run(450)
+    assert turned_back(rails, SECOND)
+    rails.run(60, accel=-1.25)  # 5 m back, through the gate
+    rails.run(60, accel=1.25)
+    assert rails.known(SECOND).passed
+    rails.run(500)
+    assert rails.known(SECOND).passed and np.cos(rails.known(SECOND).yaw) < -0.9
+    assert_learned(rails.pilot, Gate(np.array([9.0, 0.0, -2.0]), 0.0), Gate(SECOND.center, np.pi))
+
+
+def test_the_first_gate_is_never_turned(monkeypatch):
+    see_blue(monkeypatch, STOPS)
+    rails = Rails()
+    rails.pass_gate()
+    first = Gate(np.array([9.0, 0.0, -2.0]), 0.0)
+    rails.run(500)
+    assert not turned_back(rails, first)
+    rails.run(20, (NEXT,))
+    assert rails.flies_to(NEXT)
+
+
+@pytest.mark.parametrize("shares", [(0.0,) * 7, (0.45,) + (0.0,) * 6, (np.nan,) * 3 + (0.2,) * 4],
+                         ids=["no blue", "little blue", "blue straight on"])
+def test_no_gate_is_turned_without_a_blue_line_that_stops(monkeypatch, shares):
+    see_blue(monkeypatch, shares)
+    rails = two_passed()
+    rails.run(500)
+    assert not turned_back(rails, SECOND)
+    rails.run(20, (ONWARD,))
+    assert rails.flies_to(ONWARD)
+
+
+@pytest.mark.parametrize("images, turned", [(1, False), (2, True)])
+def test_one_image_of_the_line_is_too_few(monkeypatch, images, turned):
+    see_blue(monkeypatch, STOPS)
+    gate = Gate(np.array([19.0, 0.0, -2.0]), 0.0)
+    rails = Rails()
+    rails.pass_gate()
+    rails.run(20, (gate,))  # from 8 m, too far to judge the line
+    rails.run(30, accel=2.5)
+    rails.run(images, (gate,), 2.5)  # from about 5.4 m
+    rails.run(30 - images, accel=2.5)
+    rails.run(60, accel=-2.5)
+    rails.run(500)
+    assert turned_back(rails, gate) == turned
+
+
+def test_nearer_images_of_the_line_count_before_those_from_over_5_m(monkeypatch):
+    see_blue(monkeypatch, lambda distance: STOPS if distance > 5 else GOES_ON)
+    rails = two_passed()
+    rails.run(500)
+    assert not turned_back(rails, SECOND)
+
+
+def test_with_the_line_no_gate_is_turned(monkeypatch):
+    see_blue(monkeypatch, STOPS)
+    rails = two_passed(line=True)
+    rails.run(500)
+    assert not turned_back(rails, SECOND)
+
+
+@pytest.mark.parametrize("below, refused", [(5.2, False), (0.0, True)])
+def test_the_line_is_judged_on_the_slope_to_the_next_gate(monkeypatch, below, refused):
+    # Qualifier1: 5.2 m down over 23 m. The line is level near the gate, so it is found at the
+    # slope 0.1 (7.5 * 5.2 / 23 ** 2 = 0.07), not at the plain 0.22.
+    see_blue(monkeypatch, (0.0, 0.0, 0.0, 0.0, 0.9, 0.0, 0.0))
+    rails = two_passed()
+    onward = Gate(SECOND.center + (22.4, 0.0, below), 0.0)
+    sight(rails, onward)
+    assert turned_back(rails, SECOND) == refused
+    assert rails.flies_to(onward) != refused
+
+
+def test_of_two_stacked_gates_the_upper_one_is_flown_first():
+    upper = Gate(np.array([18.0, 0.0, -4.7]), 0.0)
+    lower = Gate(np.array([18.0, 0.0, -2.0]), 0.0)  # the nearer one
+    rails = Rails()
+    rails.pass_gate()
+    sight(rails, upper, lower, times=40)
+    assert rails.flies_to(upper)
+
+
+def test_the_lower_of_two_stacked_gates_is_flown_straight_back():
+    lower = Gate(SECOND.center + (0.0, 0.0, 2.7), 0.0)
+    rails = Rails()
+    rails.pass_gate()
+    sight(rails, SECOND, lower, times=40)
+    assert rails.flies_to(SECOND)
+    rails.run(60, accel=2.25)
+    rails.run(60, accel=-2.25)
+    assert rails.known(SECOND).passed
+    assert rails.flies_to(lower)
+    assert np.cos(rails.pilot._controller.gates[-1].yaw) < -0.9
+    assert_learned(rails.pilot, Gate(np.array([9.0, 0.0, -2.0]), 0.0), SECOND,
+                   Gate(lower.center, np.pi))
