@@ -55,5 +55,5 @@ One line per project term, so agents and humans use the same words:
 - racing line: a smooth, quick path through the next gates, planned by the pilot itself; not the blue track line
 - leg: the part of the racing line from one gate to the next, a curve whose acceleration changes evenly
 - wide course: a random course with 12 gates, legs of 6 to 30 m and sharper turns, flown without a layout
-- far gate: a known gate never yet seen from within 25 m; its place follows the newest sighting
-- learned gates: the gates the pilot flew through in a first flight and saw from within 10 m, in flown order; the layout of the second flight
+- far gate: in a flight without layout and line, a known gate never yet seen from within 15 m; its place moves 0.3 of the way to each sighting
+- learned gates: the gates the pilot flew through in a first flight, saw from within 14 m and at least 12 times, in flown order; the layout of the second flight
