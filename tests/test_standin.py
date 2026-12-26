@@ -428,6 +428,14 @@ def test_killed_standin_leaves_no_process():
         proc.communicate(timeout=10)
 
 
+def test_the_wide_track_reaches_the_standins_race(monkeypatch, capsys):
+    flown = []
+    monkeypatch.setattr(standin, "race", lambda **options: flown.append(options) or {})
+    monkeypatch.setattr(sys, "argv", ["standin", "--race", "--seed", "3", "--track", "wide"])
+    standin.main()
+    assert [(options["seed"], options["track"]) for options in flown] == [(3, "wide")]
+
+
 def test_race_images_are_the_scenerys(crashed):
     layout, course = tracks.track("qualifier1", RACE_SEED)
     scenery = Scenery(RACE_SEED, EXPOSURE, look="red")

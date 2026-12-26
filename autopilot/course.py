@@ -1,6 +1,7 @@
 """Gate courses in NED metres and the pass and hit checks that judge a flight."""
 
 from dataclasses import dataclass
+from itertools import count
 from math import cos, inf, sin
 
 import numpy as np
@@ -138,3 +139,81 @@ def random_course(seed, n_gates=10):
             gates.append(Gate(center, float((yaw + np.pi) % (2 * np.pi) - np.pi)))
             if len(gates) == n_gates:
                 return Course(start, float((start_yaw + np.pi) % (2 * np.pi) - np.pi), tuple(gates))
+
+
+def _wrap(angle):
+    return float((angle + np.pi) % (2 * np.pi) - np.pi)
+
+
+def way(gate, origin, heading):
+    """Length of the way from origin to the front of the gate, or None if that is no way on.
+
+    None under 4 m, over 100 degrees off the heading (radians), or with the gate turned over
+    75 degrees from the way.
+    """
+    leg = gate.center - origin
+    length, bearing = np.linalg.norm(leg), np.arctan2(leg[1], leg[0])
+    if (
+        length > 4
+        and abs(_wrap(bearing - heading)) < np.radians(100)
+        and abs(_wrap(gate.yaw - bearing)) < np.radians(75)
+    ):
+        return length
+    return None
+
+
+def _wide_try(seed):
+    """Twelve gates with 6 to 30 m legs, or None if they do not fit."""
+    rng = np.random.default_rng([seed, 10])
+    start = np.array([0.0, 0.0, -rng.uniform(1.5, 4.0)])
+    start_yaw = heading = rng.uniform(-np.pi, np.pi)
+    points, gates = [start], []
+    for _ in range(100 * 12):
+        bend = rng.uniform(-1, 1) if gates else 0.0
+        length = rng.uniform(6.0, 30.0)
+        bearing = heading + np.radians(60) * bend
+        yaw = bearing + np.radians(50) * rng.uniform(-1, 1) * (1 if gates else 0.3)
+        down = -rng.uniform(1.5, 5.0)
+        if abs(down - points[-1][2]) > 0.25 * length:
+            continue
+        flat = np.sqrt(length * length - (down - points[-1][2]) ** 2)
+        center = np.array([points[-1][0] + flat * np.cos(bearing),
+                           points[-1][1] + flat * np.sin(bearing), down])
+        near = any(
+            _distance2(a, b, center, center) < (CLEARANCE + 1) ** 2
+            for a, b in zip(points, points[1:])
+        ) or any(
+            _distance2(points[-1], center, p, p) < (CLEARANCE + 1) ** 2 for p in points[1:-1]
+        )
+        if near:
+            continue
+        heading = yaw
+        points.append(center)
+        gates.append(Gate(center, _wrap(yaw)))
+        if len(gates) == 12:
+            return Course(start, _wrap(start_yaw), tuple(gates))
+    return None
+
+
+def _clear(course):
+    """Is every next gate 2 m nearer than any other that could be flown to, from either side?"""
+    origin, heading = course.start, course.start_yaw
+    for i, gate in enumerate(course.gates):
+        length = way(gate, origin, heading)
+        if length is None:
+            return False
+        for other in course.gates[:i] + course.gates[i + 1:]:
+            for side in (other, Gate(other.center, other.yaw + np.pi)):
+                rival = way(side, origin, heading)
+                if rival is not None and rival < length + 2:
+                    return False
+        origin, heading = gate.center, gate.yaw
+    return True
+
+
+def wide_course(seed):
+    """Course fixed by the seed: 12 gates, 6 to 30 m apart, whose order can be seen."""
+    for attempt in count(seed * 1000):
+        course = _wide_try(attempt)
+        if course and _clear(course):
+            return course

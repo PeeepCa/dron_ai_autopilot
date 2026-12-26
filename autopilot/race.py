@@ -155,7 +155,7 @@ def main(argv=None):
                         help="top speed in m/s, 2 to 8 (12 with --line), with 10 ms exposure")
     parser.add_argument("--gpu", action="store_true", help="run the detector with CUDA")
     parser.add_argument("--place", metavar="NAME", help="race in the 3D scan of a real place")
-    parser.add_argument("--track", choices=sorted(tracks.TRACKS), help="race on a competition track")
+    parser.add_argument("--track", choices=tracks.NAMES, help="race on a competition track")
     parser.add_argument("--look", choices=("red",), help="red gates before a dark world")
     parser.add_argument("--no-attitude", action="store_true",
                         help="stand still for 1 s, then fly without the attitude")

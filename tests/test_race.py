@@ -647,7 +647,7 @@ def test_a_missing_scan_is_a_usage_error(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("name, look", [
-    ("qualifier1", None), ("california", "red"), (None, "red"), (None, None),
+    ("qualifier1", None), ("california", "red"), ("wide", "red"), (None, "red"), (None, None),
 ])
 def test_a_track_gives_the_pilot_the_layout_the_race_the_course_and_the_images_the_look(
         monkeypatch, name, look):
@@ -681,6 +681,7 @@ def test_a_track_gives_the_pilot_the_layout_the_race_the_course_and_the_images_t
         from autopilot.tracks import track
 
         layout, course = track(name, 3)
+    if layout:
         same(pilot.layout, layout)  # the rough one, not the gates as they stand
     else:
         assert not pilot.layout
@@ -718,6 +719,7 @@ def option_races(monkeypatch, capsys, argv):
     (["--track", "qualifier1"], "qualifier1", None),
     (["--track", "california", "--look", "red"], "california", "red"),
     (["--look", "red"], None, "red"),
+    (["--track", "wide"], "wide", None),
 ])
 def test_track_and_look_reach_every_flight(monkeypatch, capsys, argv, name, look):
     code, lines, flights = option_races(
@@ -742,7 +744,7 @@ def test_track_and_look_reach_the_flights_with_a_gpu(monkeypatch, capsys):
     (["--look", "red"], ["--look", "--vision"]),
     (["--vision", "--place", "train", "--track", "california"], ["--track", "--place"]),
     (["--vision", "--place", "train", "--look", "red"], ["--look", "--place"]),
-    (["--vision", "--track", "nowhere"], ["--track", "qualifier1", "california"]),
+    (["--vision", "--track", "nowhere"], ["--track", "qualifier1", "california", "wide"]),
     (["--vision", "--look", "blue"], ["--look", "red"]),
 ])
 def test_wrong_use_of_track_or_look_is_a_usage_error(monkeypatch, capsys, argv, words):
