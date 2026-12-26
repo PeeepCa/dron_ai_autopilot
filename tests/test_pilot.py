@@ -827,3 +827,52 @@ def test_with_a_layout_the_commands_are_as_before_also_after_the_last_gate(line)
     assert all(gate.passed for gate in flight.pilot.estimator.gates)
     assert np.linalg.norm(flight.obs.exact.position - course.gates[1].center) < 8.0
     np.testing.assert_allclose(commands, WITH_A_LAYOUT[line], rtol=0, atol=1e-9)
+
+
+def assert_learned(pilot, *gates):
+    """learned() gives these gates, in this order, as centres from the start."""
+    learned = pilot.learned()
+    assert isinstance(learned, tuple) and all(isinstance(g, Gate) for g in learned), learned
+    assert len(learned) == len(gates), learned
+    for found, gate in zip(learned, gates):
+        assert np.linalg.norm(found.center - (gate.center - START)) < 0.5, learned
+        assert found.yaw == pytest.approx(gate.yaw, abs=0.2)
+
+
+def test_learned_gates_are_in_flown_order_not_in_the_order_seen():
+    near = Gate(np.array([9.0, 1.5, -2.0]), 0.0)
+    far = Gate(np.array([18.0, -1.5, -2.0]), 0.0)
+    flight = Flight(START, 0.0, [far, near])
+    flight.seen = lambda time: (far,) if time < 0.6 else (far, near)
+    assert flight.pilot.learned() == ()
+    pass_gates(flight, Tracker(Course(START, 0.0, (near, far))), 2, 15.0)
+    assert_learned(flight.pilot, near, far)
+
+
+@pytest.mark.parametrize("line", [False, True])
+def test_learned_has_the_passed_gates_and_the_one_flown_to_only(line):
+    # Within 10 m and a way on from NEXT, but not flown to.
+    other = Gate(np.array([20.5, 2.0, -2.0]), 0.5)
+    rails = Rails(line=line)
+    rails.pass_gate()
+    rails.run(40, (NEXT, other))
+    assert rails.flies_to(NEXT) if not line else stand_at(ahead(rails.pilot), NEXT, other)
+    assert not rails.known(NEXT).passed
+    assert_learned(rails.pilot, Gate(np.array([9.0, 0.0, -2.0]), 0.0), NEXT)
+
+
+@pytest.mark.parametrize("distance, kept", [(9.5, True), (11.0, False)])
+def test_a_gate_never_seen_from_within_10_m_is_not_learned(distance, kept):
+    gate = Gate(np.array([distance, 0.0, -2.0]), 0.0)
+    rails = Rails()
+    rails.run(40, (gate,))
+    assert rails.flies_to(gate)
+    assert_learned(rails.pilot, *([gate] if kept else []))
+
+
+def test_learned_gates_with_a_layout_are_the_ones_seen():
+    planned = (Gate(np.array([9.0, 0.0, -2.0]), 0.0), Gate(np.array([18.0, 3.0, -2.0]), 0.4))
+    flight, course = layout_flight(planned, np.array([0.3, 0.4, 0.2]))
+    assert flight.pilot.learned() == ()  # known from the layout, but not seen
+    pass_gates(flight, Tracker(course), 2, 15.0)
+    assert_learned(flight.pilot, *course.gates)

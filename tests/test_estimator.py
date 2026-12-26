@@ -691,3 +691,11 @@ def test_the_gates_of_a_layout_are_never_far():
     (gate,) = hover.estimator.gates
     assert not gate.far
     assert np.linalg.norm(gate.center - 30.0 * SIGHT) < 3, gate.center
+
+
+def test_a_known_gate_keeps_the_shortest_distance_it_was_seen_from():
+    hover = Hover()
+    for distance in (12.0, 9.5, 11.5):
+        hover.images(1, distance * SIGHT)
+    (gate,) = hover.estimator.gates
+    assert gate.nearest == pytest.approx(9.5)
