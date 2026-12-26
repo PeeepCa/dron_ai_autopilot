@@ -230,7 +230,7 @@ def main():
     parser.add_argument("--mavlink-port", type=int, default=14550)
     parser.add_argument("--vision-port", type=int, default=5600)
     parser.add_argument("--race", action="store_true", help="fly one race")
-    parser.add_argument("--track", choices=sorted(tracks.TRACKS), help="race on a competition track")
+    parser.add_argument("--track", choices=tracks.NAMES, help="race on a competition track")
     parser.add_argument("--look", choices=("red",), help="red gates before a dark world")
     parser.add_argument("--no-attitude", dest="attitude", action="store_false",
                         help="send no ATTITUDE messages")

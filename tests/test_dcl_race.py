@@ -282,3 +282,9 @@ def test_racing_line_speed_limits_and_a_negative_start_are_usage_errors(
     assert stop.value.code == 2 and not flown, "flew instead of refusing"
     assert "unrecognized" not in message[0]
     assert all(word in message[0] for word in words), message
+
+
+def test_the_wide_track_reaches_the_race(monkeypatch, capsys):
+    code, _, calls = command_line(monkeypatch, capsys, ["--seeds", "1", "--track", "wide"])
+    assert code == 0
+    assert calls == [(0, 4.0, "wide", None, True, False)]
