@@ -4,7 +4,8 @@ import numpy as np
 import pytest
 
 from autopilot.course import (
-    DEPTH, DRONE_RADIUS, OPENING, OUTER, Course, Gate, Tracker, random_course,
+    DEPTH, DRONE_RADIUS, OPENING, OUTER, Course, Gate, Tracker, random_course, way,
+    wide_course,
 )
 
 YAW = 0.7
@@ -199,3 +200,109 @@ def test_30_gate_courses_keep_gates_clear_of_other_legs():
             gaps = np.linalg.norm(others - a - t[:, None] * (b - a), axis=1)
             # course.CLEARANCE, written out so that lowering it fails here.
             assert gaps.min() >= 4.0 - 1e-9, seed
+
+
+# Wide courses, and the way to a gate (T82).
+
+
+def gate_at(bearing, length=10.0, turned=0.0, down=0.0):
+    """A gate `length` m from the origin in 3D, turned `turned` degrees from the way to it."""
+    flat = np.sqrt(length**2 - down**2)
+    b = np.radians(bearing)
+    return Gate(np.array([flat * np.cos(b), flat * np.sin(b), down]), wrap(b + np.radians(turned)))
+
+
+@pytest.mark.parametrize("heading_deg, gate", [
+    (0, gate_at(0)),
+    (0, gate_at(0, length=4.1)),
+    (0, gate_at(99)), (0, gate_at(-99)),
+    (0, gate_at(0, turned=74)), (0, gate_at(0, turned=-74)),
+    (170, gate_at(-100)),  # 90 degrees off, across the wrap
+    (30, gate_at(30, length=5.0, down=-4.0)),
+])
+def test_way_is_the_length_of_the_way_to_a_gate(heading_deg, gate):
+    length = way(gate, np.zeros(3), np.radians(heading_deg))
+    assert length == pytest.approx(np.linalg.norm(gate.center))
+
+
+@pytest.mark.parametrize("gate", [
+    gate_at(0, length=3.9),
+    gate_at(101), gate_at(-101),
+    gate_at(0, turned=76), gate_at(0, turned=-76),
+    gate_at(0, turned=180),  # only its front is judged
+])
+def test_there_is_no_way_to_a_gate_too_near_too_far_aside_or_too_turned(gate):
+    assert way(gate, np.zeros(3), 0.0) is None
+
+
+def test_way_is_measured_from_the_origin():
+    origin = np.array([20.0, -7.0, -2.0])
+    gate = Gate(origin + (0.0, 8.0, 0.0), np.pi / 2)
+    assert way(gate, origin, np.pi / 2) == pytest.approx(8.0)
+    assert way(gate, origin, -np.pi / 2) is None
+
+
+# seed: the start, its yaw, then gates 1, 6 and 12, as the trial code's wide_course made them.
+# Seeds 4 and 64 are not their first try.
+WIDE = {
+    0: ((0, 0, -2.746454), -1.851440,
+        (-5.759139, -19.979572, -3.645955, -1.944411),
+        (-73.582593, -52.491567, -3.874248, -2.529468),
+        (-120.497485, -46.013722, -4.012386, 1.332960)),
+    4: ((0, 0, -3.434650), 0.979470,
+        (6.128334, 9.126635, -3.831027, 0.761934),
+        (9.598405, 75.023735, -4.929429, 0.435949),
+        (23.325915, -15.235109, -4.783097, -1.854327)),
+    64: ((0, 0, -3.988343), -1.863795,
+         (-3.648574, -12.094116, -3.592416, -1.671220),
+         (84.352227, -29.770192, -3.009613, -0.130096),
+         (201.778949, -13.160505, -2.792324, 0.442424)),
+}
+
+
+@pytest.mark.parametrize("seed", WIDE)
+def test_wide_courses_are_those_of_the_trial(seed):
+    start, start_yaw, *wanted = WIDE[seed]
+    course = wide_course(seed)
+    assert course.start == pytest.approx(start, abs=1e-5)
+    assert course.start_yaw == pytest.approx(start_yaw, abs=1e-5)
+    for gate, (*center, yaw) in zip((course.gates[i] for i in (0, 5, 11)), wanted):
+        assert gate.center == pytest.approx(center, abs=1e-5)
+        assert gate.yaw == pytest.approx(yaw, abs=1e-5)
+
+
+def could_fly(gate, origin, heading_of_origin):
+    """The length of the way to a gate from either side of it, or None."""
+    to = gate.center - origin
+    length, bearing = np.linalg.norm(to), heading(to)
+    if length < 4 or abs(wrap(bearing - heading_of_origin)) > np.radians(100):
+        return None
+    turned = min(abs(wrap(gate.yaw + side - bearing)) for side in (0, np.pi))
+    return None if turned > np.radians(75) else length
+
+
+def test_100_wide_courses_keep_their_limits_and_show_their_order():
+    legs, bends, turns = [], [], []
+    for seed in range(100):
+        course = wide_course(seed)
+        assert len(course.gates) == 12, seed
+        assert course.start[2] < -DRONE_RADIUS, seed
+        origin, before = course.start, course.start_yaw
+        for i, gate in enumerate(course.gates):
+            to = gate.center - origin
+            length, bearing = np.linalg.norm(to), heading(to)
+            bend, turned = abs(wrap(bearing - before)), abs(wrap(gate.yaw - bearing))
+            assert 6 - 1e-9 <= length <= 30 + 1e-9, (seed, i)
+            assert bend <= (np.radians(60) if i else 0) + 1e-9, (seed, i)
+            assert turned <= np.radians(50 if i else 15) + 1e-9, (seed, i)
+            assert np.all(gate.corners(OUTER)[:, 2] < 0), (seed, i)
+            legs.append(length)
+            bends.append(bend)
+            turns.append(turned)
+            for j, other in enumerate(course.gates):
+                rival = could_fly(other, origin, before) if j != i else None
+                assert rival is None or rival >= length + 2 - 1e-9, (seed, i, j)
+            origin, before = gate.center, gate.yaw
+    # The limits are used.
+    assert min(legs) < 8 and max(legs) > 28
+    assert max(bends) > np.radians(55) and max(turns) > np.radians(45)

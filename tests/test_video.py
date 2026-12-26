@@ -596,6 +596,7 @@ def test_vision_video_of_a_track_in_the_red_look(tmp_path, monkeypatch, capsys):
 @pytest.mark.parametrize("argv, name, look", [
     (["--track", "qualifier1"], "qualifier1", None),
     (["--look", "red"], None, "red"),
+    (["--track", "wide"], "wide", None),
 ])
 def test_vision_video_passes_the_track_and_the_look_on(tmp_path, monkeypatch, argv, name, look):
     flights = []
@@ -619,7 +620,7 @@ def test_vision_video_passes_the_track_and_the_look_on(tmp_path, monkeypatch, ar
     (["--detect", "--look", "red"], ["--look", "--vision"]),
     (["--vision", "--place", "train", "--track", "california"], ["--track", "--place"]),
     (["--vision", "--place", "train", "--look", "red"], ["--look", "--place"]),
-    (["--vision", "--track", "nowhere"], ["--track", "qualifier1", "california"]),
+    (["--vision", "--track", "nowhere"], ["--track", "qualifier1", "california", "wide"]),
     (["--vision", "--look", "blue"], ["--look", "red"]),
 ])
 def test_video_wrong_use_of_track_or_look_is_a_usage_error(
