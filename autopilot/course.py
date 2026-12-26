@@ -145,18 +145,18 @@ def _wrap(angle):
     return float((angle + np.pi) % (2 * np.pi) - np.pi)
 
 
-def way(gate, origin, heading):
+def way(gate, origin, heading, bend=100.0, turned=75.0):
     """Length of the way from origin to the front of the gate, or None if that is no way on.
 
-    None under 4 m, over 100 degrees off the heading (radians), or with the gate turned over
-    75 degrees from the way.
+    None under 4 m, over `bend` degrees off the heading (radians), or with the gate turned over
+    `turned` degrees from the way.
     """
     leg = gate.center - origin
     length, bearing = np.linalg.norm(leg), np.arctan2(leg[1], leg[0])
     if (
         length > 4
-        and abs(_wrap(bearing - heading)) < np.radians(100)
-        and abs(_wrap(gate.yaw - bearing)) < np.radians(75)
+        and abs(_wrap(bearing - heading)) < np.radians(bend)
+        and abs(_wrap(gate.yaw - bearing)) < np.radians(turned)
     ):
         return length
     return None
