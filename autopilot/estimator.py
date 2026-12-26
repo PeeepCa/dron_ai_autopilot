@@ -56,7 +56,7 @@ class KnownGate:
     full: bool  # seen with all four corners at least once
     seen: int = 1
     passed: bool = False
-    far: bool = False  # never seen from within 25 m
+    far: bool = False  # never seen from within 15 m
     nearest: float = np.inf  # shortest distance it was seen from
     rejected: int = 0  # disagreeing sightings in a row
     missed: int = 0  # images that should have shown it and did not
@@ -309,7 +309,7 @@ class Estimator:
             S = H @ self._P @ H.T + R
             score = residual @ np.linalg.solve(S, residual)
             gap = np.linalg.norm(residual)
-            reach = max(3, 0.35 * distance) if self.gates[index].far else 3
+            reach = max(3, 0.3 * distance) if self.gates[index].far else 3
             if (score < 16 and gap < reach or gap < 0.7) and (
                 best is None or score < best[0]
             ):
@@ -317,8 +317,9 @@ class Estimator:
         if best:
             _, index, H, S, residual = best
             if self.gates[index].far:
-                self._place(self._where(index), offset, R)
-                self.gates[index].far = distance > 25
+                # Part of the way: one bad sighting must not take it to another gate.
+                self._place(self._where(index), offset - 0.7 * residual, R)
+                self.gates[index].far = distance > 15
             else:
                 self._correct(index, H, S, R, residual, full)
             for other in range(len(self.gates)):
@@ -363,7 +364,7 @@ class Estimator:
             self.gates.append(
                 KnownGate(
                     seen_at, yaw, frame_time, _yaw_weight(offset, full), bool(full),
-                    far=distance > 25, nearest=distance,
+                    far=distance > 15, nearest=distance,
                 )
             )
 

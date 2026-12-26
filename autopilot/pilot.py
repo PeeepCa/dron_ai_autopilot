@@ -69,7 +69,7 @@ class VisionPilot:
     def learned(self) -> tuple[Gate, ...]:
         """The passed gates and the one flown to, in flown order, centres from the start."""
         route = self._route[: self._controller.next_gate + 1]
-        return tuple(Gate(g.center, g.yaw) for g in route if g.nearest <= 10)
+        return tuple(Gate(g.center, g.yaw) for g in route if g.nearest <= 14 and g.seen >= 12)
 
     def step(self, obs) -> Command:
         if obs.frame is not None and obs.frame_time != self._arrived:
@@ -166,6 +166,8 @@ class VisionPilot:
         if current is not None and np.linalg.norm(current.center - position) <= 3:
             return
 
+        strong = (current is not None and current.seen >= 15
+                  and self._frame_time - current.last_seen < 1.5)
         candidates = []
         for gate in self.estimator.gates:
             stale = self._frame_time - gate.last_seen > 1.5
@@ -177,13 +179,21 @@ class VisionPilot:
                 or any(np.linalg.norm(gate.center - p.center) < 4 for p in passed)
             ):
                 continue
-            length = way(gate, origin, heading)
+            if weak and gate is not current and strong:
+                continue
+            leg = gate.center - origin
+            bearing = np.arctan2(leg[1], leg[0])
+            behind = np.cos(gate.yaw - bearing) < 0  # both sides look the same
+            # The yaw of a far gate is too rough to be judged.
+            facing = Gate(gate.center, bearing if gate.far else gate.yaw + np.pi * behind)
+            length = way(facing, origin, heading)
             if length is not None:
                 # The present choice is kept unless another is 1.5 m nearer.
                 extra = 4 * weak + 4 * (stale and gate.seen < 12) + (0 if gate is current else 1.5)
-                candidates.append((length + extra, gate))
+                candidates.append((length + extra, gate, behind))
         if candidates:
-            best = min(candidates, key=lambda c: c[0])[1]
+            _, best, behind = min(candidates, key=lambda c: c[0])
+            best.yaw += np.pi * behind
             if best is not current:
                 self._route = [*passed, best]
                 self._search = 0
@@ -221,5 +231,9 @@ class VisionPilot:
             self._controller.hold = 10.0 + 8.0 * min(int(seconds / 7), 3)
         if seconds <= 0.7:
             return command
-        side = 1 if seconds % 6 < 1.5 or seconds % 6 >= 4.5 else -1
-        return Command(command.thrust, (*command.body_rates[:2], side * 0.8))
+        if self.estimator.layout:
+            turned, rate = seconds % 6, 0.8
+        else:  # from the start of the turning, and farther to each side
+            turned, rate = (seconds - 0.7) % 6, 1.2
+        side = 1 if turned < 1.5 or turned >= 4.5 else -1
+        return Command(command.thrust, (*command.body_rates[:2], side * rate))
