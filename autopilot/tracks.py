@@ -26,6 +26,14 @@ _CALIFORNIA = (
     (12.10, 5.27, 4.05, 180), (12.10, 5.27, 1.35, 0),
     (3.96, 16.76, 1.35, 0))
 
+# The indoor track of gate-race-sim, gate_race/tracks/hall.json: north, east, down in m, yaw in rad.
+_HALL_START = (0.0, 0.0, -1.5)
+_HALL = (
+    (8.0, -1.2, -1.8, -0.037), (16.0, -0.6, -2.6, 0.28), (23.2, 3.2, -3.4, 0.856),
+    (26.0, 11.0, -2.4, 1.679), (21.6, 18.0, -1.6, 2.724), (13.7, 16.6, -2.6, 2.992),
+    (6.5, 20.3, -3.6, 3.114), (-0.9, 17.0, -2.6, -2.165), (-1.2, 8.8, -1.7, -1.051),
+    (6.2, 4.8, -3.0, -0.496))
+
 
 def _ned(point):
     """A point of the first qualifier's source in m: the flight is north."""
@@ -45,6 +53,8 @@ TRACKS = {
         np.array((_CALIFORNIA_START[1], _CALIFORNIA_START[0], -_CALIFORNIA_START[2])),
         tuple(Gate(np.array((north, east, -height)), _wrap(np.radians(heading)))
               for east, north, height, heading in _CALIFORNIA)),
+    "hall": (np.array(_HALL_START),
+             tuple(Gate(np.array(gate[:3]), gate[3]) for gate in _HALL)),
 }
 
 NAMES = tuple(sorted((*TRACKS, "wide")))
