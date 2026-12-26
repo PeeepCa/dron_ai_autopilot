@@ -128,7 +128,7 @@ Details: [specs/fly-by-vision.md](specs/fly-by-vision.md).
 - `--gpu` runs the detector with CUDA. It needs `--vision`, except in `autopilot.dcl.race`. It needs the extra `gpu` and Python 3.11 or newer, on Linux. If CUDA cannot be used, the program stops with an error. It was tried only on the Jetson.
 - Both options work with `autopilot.race`, `autopilot.fc.race` and `autopilot.dcl.race`. The video has `--speed` only.
 
-**Measured on a 4-core Linux PC** with `uv run python -m autopilot.race --vision --speed 8 --seeds 100` and the new detector: **R8**.
+**Measured on a 4-core Linux PC** with `uv run python -m autopilot.race --vision --speed 8 --seeds 100` and the new detector: **99 of 100 races finished**, 17.1 s on average.
 
 Through the flight controllers at 6 m/s (seeds 0 to 9, `autopilot.fc.race --vision --speed 6`): **ArduPilot 10 of 10, Betaflight 10 of 10**, measured with the detector of 2026-12-24. These race times include a wait on the start stand, so they are not comparable with the times above.
 
@@ -210,9 +210,9 @@ Through the interface (`autopilot.dcl.race`, seeds 0 to 9):
 
 | Course | How | Result |
 |---|---|---|
-| `qualifier1` | `--no-layout`, 8 m/s | IF1 |
-| `qualifier1` | `--learn --line`, 12 m/s | IF2 |
-| `wide` | 8 m/s | IF3 |
+| `qualifier1` | `--no-layout`, 8 m/s | 10 of 10, 24.8 s |
+| `qualifier1` | `--learn --line`, 12 m/s | 9 of 10, 14.2 s (second flight) |
+| `wide` | 8 m/s | 9 of 10, 37.2 s |
 
 **Not proven:**
 
@@ -240,11 +240,11 @@ uv run python -m autopilot.dcl.race --line --track qualifier1 --look red --speed
 
 | Course | Top speed | `autopilot.race` | Through the interface | Without the line, 8 m/s |
 |---|---|---|---|---|
-| Random | 10 m/s | RL | 37 of 40, 15.1 s | R8 |
+| Random | 10 m/s | 95 of 100, 15.1 s | 37 of 40, 15.1 s | 99 of 100, 17.1 s |
 | `qualifier1` | 12 m/s | 10 of 10, 14.4 s | 10 of 10, 14.4 s | 10 of 10, 24.3 s |
 | `california`, one lap | 12 m/s | 10 of 10, 17.5 s | 10 of 10, 17.7 s | 10 of 10, 23.5 s |
 
-- **The line is faster but less safe on random courses**, where the pilot does not know the gates before the start: in an earlier measurement (95 of 100 directly, 37 of 40 through the interface), 8 of 140 races crashed or got lost.
+- **The line is faster but less safe on random courses**, where the pilot does not know the gates before the start: 8 of these 140 races crashed or got lost.
 - Our limit through the interface was 9 of 10 on seeds 0 to 9. **It was missed: 8 of 10.** Seeds 1000 to 1029 finished 29 of 30.
 - Two causes of the failures: the detector sees a gate too late or not at all, or the drone cannot tilt fast enough for a sharp turn right after a gate.
 
