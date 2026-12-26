@@ -9,6 +9,7 @@ import pytest
 
 from autopilot import tracks
 from autopilot.dcl import race
+from autopilot.course import Gate
 from autopilot.dcl.client import Client
 from autopilot.pilot import VisionPilot
 from autopilot.types import Command
@@ -47,7 +48,8 @@ def test_fly_kills_the_standin_on_an_error(monkeypatch, children):
     assert all(p.poll() is not None for p in children)
 
 
-def test_fly_flies_one_race_through_the_interface(monkeypatch, children):
+@pytest.mark.parametrize("known", [None, ()], ids=["layout", "no layout"])
+def test_fly_flies_one_race_through_the_interface(monkeypatch, children, known):
     """A real race: the pilot gives no thrust, so the drone falls from the qualifier's start."""
     pilots, sensed, stepped = [], [], []
     init, sense = VisionPilot.__init__, VisionPilot.sense
@@ -68,7 +70,8 @@ def test_fly_flies_one_race_through_the_interface(monkeypatch, children):
     monkeypatch.setattr(VisionPilot, "sense", sensing)
     monkeypatch.setattr(VisionPilot, "step", fall)
 
-    result = race.fly(0, speed=6.0, track="qualifier1", look="red", attitude=False)
+    result = race.fly(0, speed=6.0, track="qualifier1", look="red", attitude=False,
+                      known=known)
 
     assert set(result) == {
         "frames_sent", "commands_received", "command_rate_hz", "heartbeat_rate_hz",
@@ -82,7 +85,7 @@ def test_fly_flies_one_race_through_the_interface(monkeypatch, children):
     layout, course = tracks.track("qualifier1", 0)
     (options,) = pilots
     assert options["speed"] == 6.0
-    assert len(options["layout"]) == len(layout)
+    assert len(options["layout"] or ()) == (len(layout) if known is None else 0)
     assert options.get("start_yaw", 0.0) == course.start_yaw
     assert options["background"] is True
     assert stepped[0][0] >= 100  # samples sensed while standing, before the first command
@@ -117,8 +120,10 @@ def command_line(monkeypatch, capsys, argv, result=lambda seed: summary()):
     """Run main; return the exit code, the output and the calls of `fly`."""
     calls = []
 
-    def fake(seed, speed=4.0, track=None, look=None, attitude=True, gpu=False, line=False):
+    def fake(seed, speed=4.0, track=None, look=None, attitude=True, gpu=False, line=False,
+             known=None):
         assert not line, "a line without the option"
+        assert known is None, "gates without the option"
         calls.append((seed, speed, track, look, attitude, gpu))
         return result(seed)
 
@@ -252,7 +257,9 @@ def test_racing_line_choice_of_fly_reaches_the_pilot(monkeypatch, options, line)
 def test_racing_line_option_and_the_speed_reach_the_race(monkeypatch, capsys, argv, speed, line):
     calls = []
 
-    def fake(seed, speed=4.0, track=None, look=None, attitude=True, gpu=False, line=False):
+    def fake(seed, speed=4.0, track=None, look=None, attitude=True, gpu=False, line=False,
+             known=None):
+        assert known is None, "gates without the option"
         calls.append((seed, speed, line))
         return summary()
 
@@ -288,3 +295,51 @@ def test_the_wide_track_reaches_the_race(monkeypatch, capsys):
     code, _, calls = command_line(monkeypatch, capsys, ["--seeds", "1", "--track", "wide"])
     assert code == 0
     assert calls == [(0, 4.0, "wide", None, True, False)]
+
+
+# Without the track's layout (T83).
+
+
+def test_other_known_gates_of_fly_are_the_pilots_layout(monkeypatch):
+    class PilotMade(Exception):
+        pass
+
+    made = []
+
+    def make(*args, **kwargs):
+        made.append(kwargs)
+        raise PilotMade  # before the client and the stand-in
+
+    monkeypatch.setattr(race, "Detector", lambda gpu=False: SimpleNamespace(raw=lambda image: None))
+    monkeypatch.setattr(race, "VisionPilot", make)
+    known = (Gate(np.array((9.0, 1.0, 0.5)), 0.2),)
+    with pytest.raises(PilotMade):
+        race.fly(0, track="qualifier1", known=known)
+    (kwargs,) = made
+    assert tuple(kwargs["layout"]) == known
+
+
+def test_no_layout_reaches_every_race(monkeypatch, capsys):
+    calls = []
+
+    def fake(seed, speed=4.0, track=None, look=None, attitude=True, gpu=False, line=False,
+             known=None):
+        calls.append((seed, track, known))
+        return summary()
+
+    monkeypatch.setattr(race, "fly", fake)
+    with pytest.raises(SystemExit) as stop:
+        race.main(["--seeds", "2", "--track", "qualifier1", "--no-layout"])
+    assert not stop.value.code
+    assert calls == [(0, "qualifier1", ()), (1, "qualifier1", ())]
+
+
+def test_no_layout_needs_a_track(monkeypatch, capsys):
+    flown = []
+    monkeypatch.setattr(race, "fly", lambda *args, **kwargs: flown.append(args) or summary())
+    with pytest.raises(SystemExit) as stop:
+        race.main(["--seeds", "1", "--no-layout"])
+    message = capsys.readouterr().err.strip().splitlines()[-1]
+    assert stop.value.code == 2 and not flown
+    assert "unrecognized" not in message
+    assert "--no-layout" in message and "--track" in message, message
