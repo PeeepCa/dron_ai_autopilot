@@ -302,6 +302,52 @@ uv run python -m autopilot.dcl.race --no-attitude --track california --look red 
 
 Details: [specs/official-interface.md](specs/official-interface.md).
 
+## Races in gate-race-sim
+
+[gate-race-sim](https://github.com/PeeepCa/gate-race-sim) is our public simulator with a 3D view. It has no autopilot inside. `autopilot.dcl.join` flies ours in it, race after race, until Ctrl-C. Start the simulator in one terminal and the autopilot in another, in either order. Then press Start on the page:
+
+```
+uv tool install --python 3.12 git+https://github.com/PeeepCa/gate-race-sim   # once
+gate-race
+uv run --python 3.12 python -m autopilot.dcl.join                            # second terminal
+```
+
+It also works on a Mac: one race on `easy` at GitHub on macOS 15 (Intel), 8 of 8 gates in 13.3 s. That computer was too slow for real time (9 s late). With Python 3.15 the installation fails on Apple chips, because a needed package has no ready file for it; so both commands name 3.12.
+
+This flies by camera only, at 8 m/s. With `--track-file FILE` the autopilot also knows where the gates of that track are, and flies the racing line, up to `--speed 12`. Choose the same track on the page.
+
+| track | without the track file, 8 m/s | with it, 8 m/s | with it, 12 m/s |
+| --- | --- | --- | --- |
+| easy | 10 of 10, 13.0 s | not flown | not flown |
+| medium | 10 of 10, 17.0 s | not flown | not flown |
+| hard | 0 of 10 (before batch 10) | 10 of 10, 20.2 s | 2 of 3, 17.0 s |
+| hall (indoor) | 7 of 10, 15.9 s (before batch 10) | 10 of 10, 14.0 s | not flown |
+
+Measured in real time on a 4-core Linux computer with version 0.3.0 (the last column with 0.2.0, which has the same physics and images).
+
+**Learning.** With `--learn` the autopilot flies by camera only until it finishes a race, at 8 m/s at most. Then it remembers the gates it found and races through them at `--speed`. After two failed races in a row it learns again. Choose more than 1 race on the page:
+
+```
+uv run --python 3.12 python -m autopilot.dcl.join --learn --speed 12
+```
+
+**Tracks of the 2026 competition.** They are in `tracks/`, not in the public simulator. This puts them into its menu:
+
+```
+gate-race --tracks tracks
+```
+
+`qualifier1` opens in the location neon, `california` in the hall. California cannot be learned: after gate 5 the next gate must be flown from its far side, and the camera cannot see that. Give the autopilot its file: `--track-file tracks/california.json`.
+
+| track | option | races | result |
+| --- | --- | --- | --- |
+| qualifier1 | `--learn --speed 12` | 4 | learned in race 1 (23.1 s), then 13.8 s, 4 of 4 finished |
+| hard | `--learn --speed 12` | 5 | two races failed, learned in race 3 (24.1 s), then 16.9 s |
+| hall | `--learn --speed 12` | 5 | one race failed, learned in race 2 (15.7 s), then 12.1 s |
+| california | `--track-file`, 8 m/s | 3 | 3 of 3, 19.1 s |
+
+These are few races, so the share of finished races is only a first sign. The camera images look the same in every location; neon changes only what you see.
+
 ## Real places
 
 `--place NAME` draws the pictures from a 3D scan of a real place (3D Gaussian splatting): `train`, `truck` or `playroom`. Our gates are drawn into them, and nearer things of the scan hide them. It works with `autopilot.race` and `autopilot.video`, only with `--vision`. A race has 7 gates, and the seed lays the course through the free air of the scan.
