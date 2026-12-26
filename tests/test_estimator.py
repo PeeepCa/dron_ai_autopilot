@@ -648,7 +648,7 @@ def test_a_gate_39_m_away_is_remembered_as_far():
     assert gate.far and np.allclose(gate.center, 39.0 * SIGHT, atol=0.3)
 
 
-@pytest.mark.parametrize("first, then", [(26.0, 39.0), (39.0, 29.0)])
+@pytest.mark.parametrize("first, then", [(30.0, 39.0), (39.0, 31.0)])
 def test_a_far_gate_first_seen_at_a_wrong_distance_stays_one_gate(first, then):
     hover = Hover()
     hover.images(3, first * SIGHT)
@@ -656,15 +656,17 @@ def test_a_far_gate_first_seen_at_a_wrong_distance_stays_one_gate(first, then):
     hover.images(1, then * SIGHT)
     assert list(hover.estimator.gates) == [gate]
     assert gate.far and gate.seen == 4
-    assert np.allclose(gate.center, then * SIGHT, atol=0.3), gate.center
+    assert np.allclose(gate.center, (first + 0.3 * (then - first)) * SIGHT, atol=0.1), gate.center
 
 
-def test_a_far_gate_follows_its_newest_sighting():
+def test_a_far_gate_moves_0_3_of_the_way_to_each_new_sighting():
+    # Wide seed 1005: a far gate, once measured 8 m too far, jumped to the gate behind it.
     hover = Hover()
     hover.images(20, 30.0 * SIGHT)
-    hover.images(1, 33.0 * SIGHT)
     (gate,) = hover.estimator.gates
-    assert np.allclose(gate.center, 33.0 * SIGHT, atol=0.3), gate.center
+    for distance in (30.9, 31.53):
+        hover.images(1, 33.0 * SIGHT)
+        assert np.allclose(gate.center, distance * SIGHT, atol=0.1), gate.center
 
 
 def test_a_far_gate_seen_from_within_15_m_is_far_no_more():
@@ -679,12 +681,12 @@ def test_a_far_gate_seen_from_within_15_m_is_far_no_more():
     assert not gate.far
 
 
-def test_a_far_gate_does_not_match_a_sighting_over_0_35_of_the_distance_away():
+def test_a_far_gate_does_not_match_a_sighting_over_0_3_of_the_distance_away():
     across = np.cross(SIGHT, (0.0, 0.0, 1.0))
     across /= np.linalg.norm(across)
     hover = Hover()
     hover.images(3, 35.0 * SIGHT)
-    hover.images(3, 35.0 * SIGHT + 15.0 * across)  # 38 m away: 13 m would still match
+    hover.images(3, 35.0 * SIGHT + 12.0 * across)  # 37 m away: 11 m would still match
     assert len(hover.estimator.gates) == 2
     assert all(gate.far for gate in hover.estimator.gates)
 
