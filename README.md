@@ -257,6 +257,25 @@ uv run python -m autopilot.dcl.race --no-attitude --track california --look red 
 
 Details: [specs/official-interface.md](specs/official-interface.md).
 
+## Races in gate-race-sim
+
+[gate-race-sim](https://github.com/PeeepCa/gate-race-sim) is our public simulator with a 3D view. It has no autopilot inside. `autopilot.dcl.join` flies ours in it, race after race, until Ctrl-C. Start the simulator in one terminal and the autopilot in another, in either order. Then press Start on the page:
+
+```
+gate-race
+uv run python -m autopilot.dcl.join
+```
+
+This flies by camera only, at 8 m/s. With `--track-file FILE` the autopilot also knows where the gates of that track are, and flies the racing line, up to `--speed 12`. Choose the same track on the page.
+
+| track | without the track file, 8 m/s | with it, 8 m/s | with it, 12 m/s |
+| --- | --- | --- | --- |
+| easy | 10 of 10, 13.3 s | not flown | not flown |
+| medium | 10 of 10, 16.7 s | not flown | not flown |
+| hard | 0 of 10 | 3 of 3, 19.9 s | 2 of 3, 17.0 s |
+
+Measured in real time on a 4-core Linux computer with version 0.2.0. The first column was flown with the autopilot of batch 8.
+
 ## Real places
 
 `--place NAME` draws the pictures from a 3D scan of a real place (3D Gaussian splatting): `train`, `truck` or `playroom`. Our gates are drawn into them, and nearer things of the scan hide them. It works with `autopilot.race` and `autopilot.video`, only with `--vision`. A race has 7 gates, and the seed lays the course through the free air of the scan.
