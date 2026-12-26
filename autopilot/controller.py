@@ -34,6 +34,7 @@ class Controller:
         self.gates = course.gates
         self.next_gate = 0
         self.been_before = False  # the next gate's plane
+        self.hold = HOLD
         self.integral = np.zeros(3)
         self.time = None
 
@@ -98,7 +99,7 @@ class Controller:
 
         speed = self.speed
         if self.next_gate > last:
-            speed = np.clip(HOLD - along, -self.speed, self.speed)
+            speed = np.clip(self.hold - along, -self.speed, self.speed)
         elif along < 0:
             # Slow down if the gate comes up before the drone is lined up.
             if off > CLOSE:

@@ -149,6 +149,9 @@ class FakePilot:
     def now(self):
         return estimate(self.sensed[-1].time if self.sensed else 0.0), np.zeros(3)
 
+    def learned(self):
+        return ()
+
     def sense(self, obs):
         self.sensed.append(obs)
 
@@ -318,11 +321,12 @@ def vision_results(monkeypatch, failed=(), image_ms=lambda seed: 12.0,
     flown = []
 
     def fake(seed, detector=None, on_step=None, speed=None, place=None, track=None, look=None,
-             attitude=True, line=False):
+             attitude=True, line=False, known=None):
         assert attitude, "no attitude without the option"
         assert not line, "a line without the option"
         assert place is None, "a place without --place"
         assert track is None and look is None, "a track or a look without the option"
+        assert known is None, "gates without the option"
         flown.append(seed)
         if options is not None:
             options.append((speed, detector))
@@ -568,10 +572,11 @@ def place_races(monkeypatch, capsys, argv, failed=()):
         return StandInPlace()
 
     def fake(seed, detector=None, on_step=None, speed=None, place=None, track=None, look=None,
-             attitude=True, line=False):
+             attitude=True, line=False, known=None):
         assert attitude, "no attitude without the option"
         assert not line, "a line without the option"
         assert track is None and look is None, "a track or a look without the option"
+        assert known is None, "gates without the option"
         flights.append((seed, detector, speed, place))
         reason = "gate hit" if seed in failed else "finished"
         return race.VisionResult(seed, reason, 7, 20.0 + seed, 1.43, 0.58, 12.0)
@@ -647,7 +652,7 @@ def test_a_missing_scan_is_a_usage_error(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("name, look", [
-    ("qualifier1", None), ("california", "red"), (None, "red"), (None, None),
+    ("qualifier1", None), ("california", "red"), ("wide", "red"), (None, "red"), (None, None),
 ])
 def test_a_track_gives_the_pilot_the_layout_the_race_the_course_and_the_images_the_look(
         monkeypatch, name, look):
@@ -681,6 +686,7 @@ def test_a_track_gives_the_pilot_the_layout_the_race_the_course_and_the_images_t
         from autopilot.tracks import track
 
         layout, course = track(name, 3)
+    if layout:
         same(pilot.layout, layout)  # the rough one, not the gates as they stand
     else:
         assert not pilot.layout
@@ -696,10 +702,11 @@ def option_races(monkeypatch, capsys, argv):
     flights = []
 
     def fake(seed, detector=None, on_step=None, speed=None, place=None, track=None, look=None,
-             attitude=True, line=False):
+             attitude=True, line=False, known=None):
         assert attitude, "no attitude without the option"
         assert not line, "a line without the option"
         assert place is None
+        assert known is None, "gates without the option"
         flights.append((seed, detector, speed, track, look))
         return race.VisionResult(seed, "finished", 11, 34.0, 0.4, 0.2, 12.0)
 
@@ -718,6 +725,7 @@ def option_races(monkeypatch, capsys, argv):
     (["--track", "qualifier1"], "qualifier1", None),
     (["--track", "california", "--look", "red"], "california", "red"),
     (["--look", "red"], None, "red"),
+    (["--track", "wide"], "wide", None),
 ])
 def test_track_and_look_reach_every_flight(monkeypatch, capsys, argv, name, look):
     code, lines, flights = option_races(
@@ -742,7 +750,7 @@ def test_track_and_look_reach_the_flights_with_a_gpu(monkeypatch, capsys):
     (["--look", "red"], ["--look", "--vision"]),
     (["--vision", "--place", "train", "--track", "california"], ["--track", "--place"]),
     (["--vision", "--place", "train", "--look", "red"], ["--look", "--place"]),
-    (["--vision", "--track", "nowhere"], ["--track", "qualifier1", "california"]),
+    (["--vision", "--track", "nowhere"], ["--track", "qualifier1", "california", "wide"]),
     (["--vision", "--look", "blue"], ["--look", "red"]),
 ])
 def test_wrong_use_of_track_or_look_is_a_usage_error(monkeypatch, capsys, argv, words):
@@ -800,8 +808,9 @@ def test_no_attitude_reaches_every_flight(monkeypatch, capsys, argv):
     flights = []
 
     def fake(seed, detector=None, on_step=None, speed=None, place=None, track=None, look=None,
-             attitude=True, line=False):
+             attitude=True, line=False, known=None):
         assert not line, "a line without the option"
+        assert known is None, "gates without the option"
         flights.append((seed, attitude))
         return race.VisionResult(seed, "finished", 11, 34.0, 0.4, 0.2, 12.0)
 
@@ -843,7 +852,8 @@ def line_races(monkeypatch, capsys, argv):
     flights = []
 
     def fake(seed, detector=None, on_step=None, speed=None, place=None, track=None, look=None,
-             attitude=True, line=False):
+             attitude=True, line=False, known=None):
+        assert known is None, "gates without the option"
         flights.append({"line": line, "speed": speed, "track": track, "look": look,
                         "attitude": attitude, "gpu": detector is not None,
                         "place": place is not None})
@@ -899,3 +909,239 @@ def test_racing_line_usage_errors(monkeypatch, capsys, argv, words):
     assert stop.value.code == 2 and not flown
     assert "unrecognized" not in message
     assert all(word in message for word in words), message
+
+
+# Without the track's layout (T83).
+
+MADE_UP = (Gate(np.array((9.0, 1.0, 0.5)), 0.2), Gate(np.array((18.0, -2.0, 0.0)), -0.3))
+
+
+@pytest.mark.parametrize("known", [(), MADE_UP], ids=["none", "others"])
+def test_known_gates_replace_the_layout_and_the_course_stays(monkeypatch, known):
+    judged, draws = [], []
+
+    class Watched(race.Scenery):
+        def draw(self, gates, position, attitude):
+            draws.append(gates)
+            return super().draw(gates, position, attitude)
+
+    class Judge(race.Tracker):
+        def __init__(self, course):
+            judged.append(course)
+            super().__init__(course)
+
+    monkeypatch.setattr(race, "Scenery", Watched)
+    monkeypatch.setattr(race, "Tracker", Judge)
+    _, pilot, seen = by_vision(monkeypatch, seed=3, limit=0.1, track="qualifier1", known=known)
+
+    from autopilot.tracks import track
+
+    course = track("qualifier1", 3)[1]
+    assert tuple(pilot.layout or ()) == known
+    assert pilot.start_yaw == course.start_yaw
+    flown, = judged
+    for gates in (flown.gates, draws[0]):
+        assert len(gates) == len(course.gates)
+        for gate, wanted in zip(gates, course.gates):
+            assert np.array_equal(gate.center, wanted.center) and gate.yaw == wanted.yaw
+    assert seen[0][0].exact.position == pytest.approx(course.start)
+
+
+@pytest.mark.parametrize("argv", [[], ["--gpu"], ["--line", "--speed", "12"]])
+def test_no_layout_reaches_every_flight(monkeypatch, capsys, argv):
+    flights = []
+
+    def fake(seed, detector=None, on_step=None, speed=None, place=None, track=None, look=None,
+             attitude=True, line=False, known=None):
+        flights.append((seed, track, known))
+        return race.VisionResult(seed, "finished", 6, 26.0, 0.4, 0.2, 12.0)
+
+    monkeypatch.setattr(race, "fly_by_vision", fake)
+    monkeypatch.setattr(race, "Detector", lambda gpu=False: None)
+    for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
+        monkeypatch.setenv(name, "1")
+    threads = cv2.getNumThreads()
+    try:
+        code, _ = command_line(monkeypatch, capsys, [
+            "--vision", "--track", "qualifier1", "--no-layout", "--seeds", "2", *argv])
+    finally:
+        cv2.setNumThreads(threads)
+    assert code == 0
+    assert flights == [(0, "qualifier1", ()), (1, "qualifier1", ())]
+
+
+@pytest.mark.parametrize("argv", [["--vision"], ["--vision", "--look", "red"], []])
+def test_no_layout_needs_a_track(monkeypatch, capsys, argv):
+    flown = vision_results(monkeypatch)
+    monkeypatch.setattr(race, "fly", lambda seed: flown.append(seed))
+    monkeypatch.setattr(race, "ProcessPoolExecutor", InlinePool)
+    with pytest.raises(SystemExit) as stop:
+        race.main(["--seeds", "1", "--no-layout", *argv])
+    message = capsys.readouterr().err.strip().splitlines()[-1]
+    assert stop.value.code == 2 and not flown
+    assert "unrecognized" not in message
+    assert "--no-layout" in message and "--track" in message, message
+
+
+# Flown twice: first to learn the gates, then to race them (T86).
+
+
+@pytest.mark.parametrize("sensor_seed, used", [(None, 3), (503, 503)])
+def test_the_sensor_seed_changes_errors_and_images_only(monkeypatch, sensor_seed, used):
+    seeds, links = {}, []
+
+    class Watched(race.Scenery):
+        def __init__(self, seed, exposure=0.0, place=None, look=None):
+            seeds["images"] = seed
+            super().__init__(seed, exposure, place, look)
+
+    class Noisy(race.Sensors):
+        def __init__(self, seed):
+            seeds["sensors"] = seed
+            super().__init__(seed)
+
+    class Link(race.RotorpyLink):
+        def __init__(self, *args, **kwargs):
+            links.append(kwargs["seed"])
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(race, "Scenery", Watched)
+    monkeypatch.setattr(race, "Sensors", Noisy)
+    monkeypatch.setattr(race, "RotorpyLink", Link)
+    _, _, seen = by_vision(monkeypatch, seed=3, limit=0.1, sensor_seed=sensor_seed)
+    race._link(3, random_course(3))
+
+    assert seeds == {"images": used, "sensors": used}
+    assert links[0] == links[1]  # the drone of the race's seed
+    assert seen[0][0].exact.position == pytest.approx(random_course(3).start)
+
+
+@pytest.mark.parametrize("event", [None, "gate hit"], ids=["finished", "failed"])
+def test_learn_flies_again_with_the_learned_gates_only_after_a_finish(monkeypatch, event):
+    pilots, seeds = [], []
+
+    class Learner(FakePilot):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            pilots.append(self)
+
+        def learned(self):
+            return MADE_UP
+
+    class Soon(race.Tracker):
+        """The race ends at the 20th physics step, after the first image."""
+
+        def __init__(self, course):
+            self.count, self.steps = len(course.gates), 0
+            super().__init__(course)
+
+        def update(self, p0, p1):
+            self.steps += 1
+            if self.steps < 20:
+                return None
+            if event is None:
+                self.next_gate = self.count
+            return event
+
+    class Noisy(race.Sensors):
+        def __init__(self, seed):
+            seeds.append(seed)
+            super().__init__(seed)
+
+    monkeypatch.setattr(race, "VisionPilot", Learner)
+    monkeypatch.setattr(race, "Tracker", Soon)
+    monkeypatch.setattr(race, "Sensors", Noisy)
+
+    result = race.learn_by_vision(3, speed=12.0, track="qualifier1", line=True)
+
+    flights = [(tuple(p.layout or ()), p.speed, p.line) for p in pilots]
+    if event:
+        assert flights == [((), 8.0, False)]
+        assert result.reason != "finished"
+    else:
+        assert flights == [((), 8.0, False), (MADE_UP, 12.0, True)]
+        assert seeds == [3, 503]
+        assert (result.seed, result.reason) == (3, "finished")
+
+
+def learn_command_line(monkeypatch, capsys, argv, failed=()):
+    """`main(argv)` with faked flights: exit code, lines and what each flight was given.
+
+    The second flight takes 20 s, the first 40 s; seeds in `failed` fail the first.
+    """
+    flights = []
+
+    def fake(seed, detector=None, on_step=None, speed=None, place=None, track=None, look=None,
+             attitude=True, line=False, known=None, sensor_seed=None):
+        first = known == ()
+        flights.append((seed, seed if sensor_seed is None else sensor_seed, speed, line, known,
+                        track, look, attitude, detector is not None))
+        if on_step:
+            on_step(None, None, SimpleNamespace(learned=lambda: MADE_UP), None)
+        reason = "gate hit" if first and seed in failed else "finished"
+        return race.VisionResult(seed, reason, 6, 40.0 if first else 20.0, 0.4, 0.2, 12.0)
+
+    monkeypatch.setattr(race, "fly_by_vision", fake)
+    monkeypatch.setattr(race, "Detector", lambda gpu=False: SimpleNamespace(gpu=gpu))
+    for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
+        monkeypatch.setenv(name, "1")
+    threads = cv2.getNumThreads()
+    try:
+        code, lines = command_line(monkeypatch, capsys, argv)
+    finally:
+        cv2.setNumThreads(threads)
+    return code, lines, flights
+
+
+@pytest.mark.parametrize("argv, first, second, line, rest", [
+    (["--speed", "12", "--line"], 8.0, 12.0, True, (None, True, False)),
+    (["--speed", "6", "--look", "red", "--no-attitude", "--gpu"], 6.0, 6.0, False,
+     ("red", False, True)),
+    ([], None, None, False, (None, True, False)),
+])
+def test_learn_gives_each_flight_its_options(monkeypatch, capsys, argv, first, second, line,
+                                             rest):
+    code, lines, flights = learn_command_line(
+        monkeypatch, capsys,
+        ["--vision", "--learn", "--track", "qualifier1", "--start", "3", "--seeds", "2", *argv])
+    assert code == 0
+    look, attitude, gpu = rest
+    assert flights == [
+        flight
+        for seed in (3, 4)
+        for flight in [
+            (seed, seed, first, False, (), "qualifier1", look, attitude, gpu),
+            (seed, seed + 500, second, line, MADE_UP, "qualifier1", look, attitude, gpu),
+        ]
+    ]
+    assert lines[-1].startswith("finished 2/2")
+    if second:
+        assert lines[-1].endswith(", 20.0 s on average")  # the second flight's
+
+
+def test_learn_counts_a_failed_first_flight_and_says_so(monkeypatch, capsys):
+    code, lines, flights = learn_command_line(
+        monkeypatch, capsys,
+        ["--vision", "--learn", "--track", "qualifier1", "--speed", "8", "--seeds", "2"],
+        failed=(1,))
+    assert code == 1
+    assert [(flight[0], flight[4]) for flight in flights] == [(0, ()), (0, MADE_UP), (1, ())]
+    said, = [line for line in lines if line.startswith("seed 1:")]
+    assert "first" in said.lower() and "gate hit" in said
+    assert lines[-1].startswith("finished 1/2")
+    assert lines[-1].endswith(", 20.0 s on average")
+
+
+@pytest.mark.parametrize("argv, other", [
+    (["--vision"], "--track"),
+    (["--vision", "--track", "qualifier1", "--no-layout"], "--no-layout"),
+])
+def test_wrong_use_of_learn_is_a_usage_error(monkeypatch, capsys, argv, other):
+    flown = vision_results(monkeypatch)
+    monkeypatch.setattr(race, "ProcessPoolExecutor", InlinePool)
+    with pytest.raises(SystemExit) as stop:
+        race.main(["--seeds", "1", "--learn", *argv])
+    message = capsys.readouterr().err.strip().splitlines()[-1]
+    assert stop.value.code == 2 and not flown
+    assert "unrecognized" not in message
+    assert "--learn" in message and other in message, message

@@ -1,7 +1,8 @@
 import numpy as np
 import pytest
 
-from autopilot.course import OPENING, Course
+from autopilot import tracks
+from autopilot.course import OPENING, Course, wide_course
 from autopilot.tracks import TRACKS, track
 
 NAMES = ("qualifier1", "california")
@@ -48,6 +49,17 @@ def test_the_two_tracks():
         assert isinstance(layout, tuple) and isinstance(course, Course)
     assert len(track("qualifier1", 0)[0]) == 6
     assert len(track("california", 0)[0]) == 11
+
+
+def test_wide_is_a_name_beside_the_tracks_without_a_layout():
+    assert tracks.NAMES == ("california", "qualifier1", "wide")
+    for seed in (0, 7):
+        layout, course = track("wide", seed)
+        wanted = wide_course(seed)
+        assert layout is None
+        assert np.array_equal(course.start, wanted.start) and course.start_yaw == wanted.start_yaw
+        assert np.array_equal(centres(course.gates), centres(wanted.gates))
+        assert [gate.yaw for gate in course.gates] == [gate.yaw for gate in wanted.gates]
 
 
 def test_qualifier1_has_the_legs_of_its_source():

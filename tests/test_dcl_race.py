@@ -1,4 +1,5 @@
 import gc
+import json
 import re
 import subprocess
 import threading
@@ -9,6 +10,7 @@ import pytest
 
 from autopilot import tracks
 from autopilot.dcl import race
+from autopilot.course import Gate
 from autopilot.dcl.client import Client
 from autopilot.pilot import VisionPilot
 from autopilot.types import Command
@@ -47,7 +49,8 @@ def test_fly_kills_the_standin_on_an_error(monkeypatch, children):
     assert all(p.poll() is not None for p in children)
 
 
-def test_fly_flies_one_race_through_the_interface(monkeypatch, children):
+@pytest.mark.parametrize("known", [None, ()], ids=["layout", "no layout"])
+def test_fly_flies_one_race_through_the_interface(monkeypatch, children, known):
     """A real race: the pilot gives no thrust, so the drone falls from the qualifier's start."""
     pilots, sensed, stepped = [], [], []
     init, sense = VisionPilot.__init__, VisionPilot.sense
@@ -68,7 +71,8 @@ def test_fly_flies_one_race_through_the_interface(monkeypatch, children):
     monkeypatch.setattr(VisionPilot, "sense", sensing)
     monkeypatch.setattr(VisionPilot, "step", fall)
 
-    result = race.fly(0, speed=6.0, track="qualifier1", look="red", attitude=False)
+    result = race.fly(0, speed=6.0, track="qualifier1", look="red", attitude=False,
+                      known=known)
 
     assert set(result) == {
         "frames_sent", "commands_received", "command_rate_hz", "heartbeat_rate_hz",
@@ -82,7 +86,7 @@ def test_fly_flies_one_race_through_the_interface(monkeypatch, children):
     layout, course = tracks.track("qualifier1", 0)
     (options,) = pilots
     assert options["speed"] == 6.0
-    assert len(options["layout"]) == len(layout)
+    assert len(options["layout"] or ()) == (len(layout) if known is None else 0)
     assert options.get("start_yaw", 0.0) == course.start_yaw
     assert options["background"] is True
     assert stepped[0][0] >= 100  # samples sensed while standing, before the first command
@@ -117,8 +121,10 @@ def command_line(monkeypatch, capsys, argv, result=lambda seed: summary()):
     """Run main; return the exit code, the output and the calls of `fly`."""
     calls = []
 
-    def fake(seed, speed=4.0, track=None, look=None, attitude=True, gpu=False, line=False):
+    def fake(seed, speed=4.0, track=None, look=None, attitude=True, gpu=False, line=False,
+             known=None):
         assert not line, "a line without the option"
+        assert known is None, "gates without the option"
         calls.append((seed, speed, track, look, attitude, gpu))
         return result(seed)
 
@@ -252,7 +258,9 @@ def test_racing_line_choice_of_fly_reaches_the_pilot(monkeypatch, options, line)
 def test_racing_line_option_and_the_speed_reach_the_race(monkeypatch, capsys, argv, speed, line):
     calls = []
 
-    def fake(seed, speed=4.0, track=None, look=None, attitude=True, gpu=False, line=False):
+    def fake(seed, speed=4.0, track=None, look=None, attitude=True, gpu=False, line=False,
+             known=None):
+        assert known is None, "gates without the option"
         calls.append((seed, speed, line))
         return summary()
 
@@ -282,3 +290,183 @@ def test_racing_line_speed_limits_and_a_negative_start_are_usage_errors(
     assert stop.value.code == 2 and not flown, "flew instead of refusing"
     assert "unrecognized" not in message[0]
     assert all(word in message[0] for word in words), message
+
+
+def test_the_wide_track_reaches_the_race(monkeypatch, capsys):
+    code, _, calls = command_line(monkeypatch, capsys, ["--seeds", "1", "--track", "wide"])
+    assert code == 0
+    assert calls == [(0, 4.0, "wide", None, True, False)]
+
+
+# Without the track's layout (T83).
+
+
+def test_other_known_gates_of_fly_are_the_pilots_layout(monkeypatch):
+    class PilotMade(Exception):
+        pass
+
+    made = []
+
+    def make(*args, **kwargs):
+        made.append(kwargs)
+        raise PilotMade  # before the client and the stand-in
+
+    monkeypatch.setattr(race, "Detector", lambda gpu=False: SimpleNamespace(raw=lambda image: None))
+    monkeypatch.setattr(race, "VisionPilot", make)
+    known = (Gate(np.array((9.0, 1.0, 0.5)), 0.2),)
+    with pytest.raises(PilotMade):
+        race.fly(0, track="qualifier1", known=known)
+    (kwargs,) = made
+    assert tuple(kwargs["layout"]) == known
+
+
+def test_no_layout_reaches_every_race(monkeypatch, capsys):
+    calls = []
+
+    def fake(seed, speed=4.0, track=None, look=None, attitude=True, gpu=False, line=False,
+             known=None):
+        calls.append((seed, track, known))
+        return summary()
+
+    monkeypatch.setattr(race, "fly", fake)
+    with pytest.raises(SystemExit) as stop:
+        race.main(["--seeds", "2", "--track", "qualifier1", "--no-layout"])
+    assert not stop.value.code
+    assert calls == [(0, "qualifier1", ()), (1, "qualifier1", ())]
+
+
+def test_no_layout_needs_a_track(monkeypatch, capsys):
+    flown = []
+    monkeypatch.setattr(race, "fly", lambda *args, **kwargs: flown.append(args) or summary())
+    with pytest.raises(SystemExit) as stop:
+        race.main(["--seeds", "1", "--no-layout"])
+    message = capsys.readouterr().err.strip().splitlines()[-1]
+    assert stop.value.code == 2 and not flown
+    assert "unrecognized" not in message
+    assert "--no-layout" in message and "--track" in message, message
+
+
+# Flown twice: first to learn the gates, then to race them (T86).
+
+LEARNED = (Gate(np.array((9.0, 1.0, 0.5)), 0.2),)
+
+
+def interface(monkeypatch, reason="finished"):
+    """Fake pilot, client and stand-in under `fly`: the pilots' options and the commands."""
+    pilots, commands = [], []
+
+    def pilot(detector, **options):
+        pilots.append(options)
+        return SimpleNamespace(learned=lambda: LEARNED)
+
+    def child(command, **options):
+        commands.append(command)
+        out = json.dumps(summary(reason=reason))
+        return SimpleNamespace(poll=lambda: 0, returncode=0, kill=lambda: None,
+                               wait=lambda: 0, stdout=SimpleNamespace(read=lambda: out))
+
+    client = SimpleNamespace(run=lambda *args, **kwargs: None, receive=lambda timeout: 0,
+                             close=lambda: None, frames_received=900)
+    monkeypatch.setattr(race, "Detector", lambda gpu=False: SimpleNamespace(raw=lambda image: None))
+    monkeypatch.setattr(race, "VisionPilot", pilot)
+    monkeypatch.setattr(race, "Client", lambda pilot: client)
+    monkeypatch.setattr(race, "subprocess", SimpleNamespace(Popen=child, PIPE=subprocess.PIPE))
+    return pilots, commands
+
+
+def option(command, name, default=None):
+    return command[command.index(name) + 1] if name in command else default
+
+
+def test_the_sensor_seed_of_fly_reaches_the_standin(monkeypatch):
+    _, commands = interface(monkeypatch)
+    race.fly(3, sensor_seed=77)
+    (command,) = commands
+    assert (option(command, "--seed"), option(command, "--sensor-seed")) == ("3", "77")
+
+
+@pytest.mark.parametrize("reason", ["finished", "gate hit"])
+def test_learn_flies_again_with_the_learned_gates_only_after_a_finish(monkeypatch, reason):
+    pilots, commands = interface(monkeypatch, reason)
+
+    flown = race.learn(3, speed=12.0, track="qualifier1", look="red", attitude=False, line=True)
+
+    flights = [(tuple(p["layout"] or ()), p["speed"], p.get("line", False)) for p in pilots]
+    expected = [((), 8.0, False), (LEARNED, 12.0, True)]
+    if reason != "finished":
+        expected = expected[:1]
+    assert flights == expected
+    assert [(s["reason"], s["frames_received"]) for s in flown] == [(reason, 900)] * len(expected)
+    seeds = [(option(c, "--seed"), option(c, "--sensor-seed", "3")) for c in commands]
+    assert seeds == [("3", "3"), ("3", "503")][: len(expected)]
+    for command in commands:
+        assert option(command, "--track") == "qualifier1"
+        assert option(command, "--look") == "red"
+        assert "--no-attitude" in command
+
+
+def learn_command_line(monkeypatch, capsys, flights):
+    """Run main with --learn and a fake `learn` that returns `flights(seed)`."""
+    calls = []
+
+    def fake(seed, speed=4.0, track=None, look=None, attitude=True, gpu=False, line=False):
+        calls.append((seed, speed, track, look, attitude, gpu, line))
+        return flights(seed)
+
+    monkeypatch.setattr(race, "learn", fake)
+    monkeypatch.setattr(race, "fly", lambda *args, **kwargs: pytest.fail("not through learn"))
+    with pytest.raises(SystemExit) as stop:
+        race.main(["--learn", "--track", "qualifier1", "--line", "--speed", "12",
+                   "--seeds", "10"])
+    assert calls == [(seed, 12.0, "qualifier1", None, True, False, True) for seed in range(10)]
+    return int(stop.value.code or 0), capsys.readouterr().out.strip().splitlines()
+
+
+def test_learn_prints_both_flights_and_the_result_is_the_second(monkeypatch, capsys):
+    def flights(seed):
+        if seed == 1:
+            return [summary(reason="gate hit", time=33.0)]
+        return [summary(time=40.0), summary(time=20.0)]
+
+    code, lines = learn_command_line(monkeypatch, capsys, flights)
+
+    assert code == 0  # 9 of 10
+    assert len([l for l in lines if l.startswith("seed ") and "commands" in l]) == 19
+    first, second = [line for line in lines if line.startswith("seed 0:")]
+    assert "40.0" in first and "20.0" in second
+    said = [line for line in lines if line.startswith("seed 1:")]
+    assert any("first" in line.lower() for line in said), said
+    assert lines[-1] == "finished 9/10, 20.0 s on average"
+
+
+@pytest.mark.parametrize("flight", [0, 1])
+@pytest.mark.parametrize("changes", [
+    {"frames_received": 899}, {"command_rate_hz": 49.0}, {"late_ms": 101.0},
+    {"frames_skipped": 101},
+])
+def test_a_lost_image_a_wrong_rate_or_a_delay_in_either_flight_fails(
+        monkeypatch, capsys, flight, changes):
+    def flights(seed):
+        both = [summary(), summary()]
+        if seed == 1:
+            both[flight] = summary(**changes)
+        return both
+
+    code, lines = learn_command_line(monkeypatch, capsys, flights)
+    assert code == 1
+    assert lines[-1].startswith("finished 10/10")
+
+
+@pytest.mark.parametrize("argv, other", [
+    ([], "--track"),
+    (["--track", "qualifier1", "--no-layout"], "--no-layout"),
+])
+def test_wrong_use_of_learn_is_a_usage_error(monkeypatch, capsys, argv, other):
+    flown = []
+    monkeypatch.setattr(race, "fly", lambda *args, **kwargs: flown.append(args) or summary())
+    with pytest.raises(SystemExit) as stop:
+        race.main(["--seeds", "1", "--learn", *argv])
+    message = capsys.readouterr().err.strip().splitlines()[-1]
+    assert stop.value.code == 2 and not flown
+    assert "unrecognized" not in message
+    assert "--learn" in message and other in message, message

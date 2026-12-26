@@ -2,14 +2,14 @@
 
 An autopilot for a racing drone. The goal is the AI Grand Prix drone race. The same autopilot code is used in two places:
 
-- **Our simulator:** it uses RotorPy physics and flies random courses with 10 gates. It can also draw the pictures from 3D scans of real places (see [Real places](#real-places)) and fly the layouts of two competition tracks (see [Competition tracks](#competition-tracks)).
+- **Our simulator:** it uses RotorPy physics and flies random courses with 10 gates (or harder ones with 12, see [Unknown tracks](#unknown-tracks)). It can also draw the pictures from 3D scans of real places (see [Real places](#real-places)) and fly the layouts of two competition tracks (see [Competition tracks](#competition-tracks)).
 - **A stand-in:** our own program that imitates the UDP interface (MAVLink and camera packets) of the official simulator. Behind it runs our simulator, and it can fly races in real time (see [Races through the interface](#races-through-the-interface)). It is not the official simulator.
 
 ## Present limits
 
 Please read these first.
 
-- The autopilot flies through gates only in our simulator, directly or through the stand-in. The normal race gets the **exact position** of the drone and the **map of the gates**. The vision race gets no position, and only a rough layout on the [competition tracks](#competition-tracks) (see [Flying by vision](#flying-by-vision)).
+- The autopilot flies through gates only in our simulator, directly or through the stand-in. The normal race gets the **exact position** of the drone and the **map of the gates**. The vision race gets no position, and only a rough layout on the [competition tracks](#competition-tracks), which can be left out (see [Unknown tracks](#unknown-tracks) and [Flying by vision](#flying-by-vision)).
 - Through the stand-in, it flies races by vision. It gets no position. The stand-in check is different: there the drone only holds level, and the check tests the connection, timing and message format, not flying.
 - **Flying by vision works only with our simulator.** Its sensor errors are our own assumptions. It is **not proven** with real cameras, real motion blur, a rolling shutter or the official simulator. The normal top speed is 4 m/s; up to 8 m/s is an option (see [Fast flight and GPU](#fast-flight-and-gpu)), and up to 12 m/s with `--line` (see [Racing line](#racing-line)). There is no learned controller.
 - ArduPilot and Betaflight fly only as programs on the PC, against our physics (see [Flight controllers](#flight-controllers)). No real board has been used.
@@ -68,6 +68,9 @@ These commands are for Linux and the Jetson. The video commands in this table ha
 | Track by vision | `uv run python -m autopilot.race --vision --track california --look red --speed 6 --seeds 4` |
 | Race by vision without attitude | `uv run python -m autopilot.race --vision --no-attitude --speed 6 --seeds 4` |
 | Racing line by vision | `uv run python -m autopilot.race --vision --line --track qualifier1 --look red --speed 12 --seeds 4` |
+| Wide course, no layout | `uv run python -m autopilot.race --vision --track wide --look red --speed 8 --seeds 4` |
+| Track without its layout | `uv run python -m autopilot.race --vision --track qualifier1 --no-layout --look red --speed 8 --seeds 4` |
+| Unknown track, flown twice | `uv run python -m autopilot.race --vision --learn --line --track wide --look red --speed 12 --seeds 4` |
 | Race through the interface | `uv run python -m autopilot.dcl.race --speed 8 --seeds 4` |
 | Check | `uv run python -m autopilot.dcl.check --seconds 60` |
 | Stand-in | `uv run python -m autopilot.dcl.standin --seconds 5 --seed 0` |
@@ -85,9 +88,9 @@ These commands are for Linux and the Jetson. The video commands in this table ha
 
 ## Flying by vision
 
-The pilot gets only camera pictures, motion sensor data (accelerometer and gyro) and attitude, if it is sent. It gets no position, gate map or gate count (on the [competition tracks](#competition-tracks) it gets a rough layout).
+The pilot gets only camera pictures, motion sensor data (accelerometer and gyro) and attitude, if it is sent. It gets no position, gate map or gate count (on the [competition tracks](#competition-tracks) it gets a rough layout, unless it flies [without one](#unknown-tracks)).
 
-It finds whole and partly visible gates in each picture. It combines them with the motion data to estimate its own position and remember the gates. It picks the next gate ahead, and the same controller as in the normal race steers to it. If it knows no next gate, it turns left and right to look for one. If it comes to a gate too far from the middle, it flies round and tries again. It slows down towards a near gate that it has not seen for 0.7 s.
+It finds whole and partly visible gates in each picture. It combines them with the motion data to estimate its own position and remember the gates. It picks the next gate ahead, and the same controller as in the normal race steers to it. If it knows no next gate, it turns left and right to look for one (without a layout and without `--line` it also flies on, see [Unknown tracks](#unknown-tracks)). If it comes to a gate too far from the middle, it flies round and tries again. It slows down towards a near gate that it has not seen for 0.7 s.
 
 The vision race adds these errors. The official documents give no figures, so **they are our assumptions**:
 
@@ -125,7 +128,7 @@ Details: [specs/fly-by-vision.md](specs/fly-by-vision.md).
 - `--gpu` runs the detector with CUDA. It needs `--vision`, except in `autopilot.dcl.race`. It needs the extra `gpu` and Python 3.11 or newer, on Linux. If CUDA cannot be used, the program stops with an error. It was tried only on the Jetson.
 - Both options work with `autopilot.race`, `autopilot.fc.race` and `autopilot.dcl.race`. The video has `--speed` only.
 
-**Measured on a 4-core Linux PC** with `uv run python -m autopilot.race --vision --speed 8 --seeds 100` and the new detector: **98 of 100 races finished**, 17.1 s on average.
+**Measured on a 4-core Linux PC** with `uv run python -m autopilot.race --vision --speed 8 --seeds 100` and the new detector: **99 of 100 races finished**, 17.1 s on average.
 
 Through the flight controllers at 6 m/s (seeds 0 to 9, `autopilot.fc.race --vision --speed 6`): **ArduPilot 10 of 10, Betaflight 10 of 10**, measured with the detector of 2026-12-24. These race times include a wait on the start stand, so they are not comparable with the times above.
 
@@ -172,12 +175,54 @@ Here the pilot knows the **rough layout** before the start. The real gates stand
 
 **Not proven:**
 
-- We do not know if the pilot may know the layout in the next season. Without it, California was not finished in our trial (0 of 2).
+- We do not know if the pilot may know the layout in the next season. California is not proven without it (see [Unknown tracks](#unknown-tracks)).
 - Some details of the layouts are uncertain: if the positions of `qualifier1` are the middle of the opening, and the heights and the order at the double gate of `california`.
 - The gates and the world are our own drawings. The detector finds the near gate in all three pictures we have from a video of the official simulator.
 - The tracks were not flown through the flight controllers.
 
 Details: [specs/real-tracks.md](specs/real-tracks.md).
+
+## Unknown tracks
+
+For a track whose layout the pilot does not know. All three options need `--vision` in `autopilot.race` and work in `autopilot.dcl.race`.
+
+- `--track wide`: new random courses with 12 gates, 6 to 30 m apart, with sharper turns. They never have a layout. The video has it too.
+- `--no-layout` (with `--track`): the pilot gets no layout of the track. The video has it too.
+- `--learn` (with `--track`): each seed is flown twice. The first flight has no layout and no line, at `--speed` but 8 m/s at most. The second gets the gates the pilot learned as its layout, with your `--speed` and `--line`. The course is the same, the sensor errors and images differ. If the first flight fails, the seed counts as failed. The result and time are the second flight's. The gates are not saved in a file. Not with `--no-layout`.
+
+**Without a layout, the new search is used only without `--line`. So fly an unknown track with `--learn`.** The new search uses gates up to 40 m away (else 25 m), looks farther to each side and flies on while it looks. The usual random courses have no layout either, so their races without `--line` use it too. Only the race at 8 m/s in our simulator was measured again (99 of 100). The other results on random courses without `--line` (4 m/s, no attitude, interface, flight controllers, Jetson) are from before the new search.
+
+```
+uv run python -m autopilot.race --vision --track wide --look red --speed 8 --seeds 50
+uv run python -m autopilot.race --vision --learn --line --track wide --look red --speed 12 --seeds 50
+```
+
+**Measured in our simulator**, by vision, red look:
+
+| Course | How | Finished | Time on average |
+|---|---|---|---|
+| `qualifier1` | no layout, 8 m/s | 10 of 10 | 24.5 s |
+| `wide` | 8 m/s | 49 of 50 | 36.9 s |
+| `qualifier1` | `--learn --line`, 12 m/s | 10 of 10 | 14.3 s (second flight) |
+| `wide` | `--learn --line`, 12 m/s | 46 of 50 | 24.0 s (second flight) |
+
+Through the interface (`autopilot.dcl.race`, seeds 0 to 9):
+
+| Course | How | Result |
+|---|---|---|
+| `qualifier1` | `--no-layout`, 8 m/s | 10 of 10, 24.8 s |
+| `qualifier1` | `--learn --line`, 12 m/s | 9 of 10, 14.2 s (second flight) |
+| `wide` | 8 m/s | 9 of 10, 37.2 s |
+
+**Not proven:**
+
+- California without a layout. Its sixth gate must be flown from the far side, and only the blue track line shows this. The pilot does not follow that line.
+- Places (`--place`) and flight controllers. Their races use the new search too and were not measured.
+- The Jetson.
+- Flying without attitude with far gates.
+- That the rules allow a flight before the race. This is our assumption.
+
+Details: [specs/unknown-tracks.md](specs/unknown-tracks.md).
 
 ## Racing line
 
@@ -195,7 +240,7 @@ uv run python -m autopilot.dcl.race --line --track qualifier1 --look red --speed
 
 | Course | Top speed | `autopilot.race` | Through the interface | Without the line, 8 m/s |
 |---|---|---|---|---|
-| Random | 10 m/s | 95 of 100, 15.1 s | 37 of 40, 15.1 s | 98 of 100, 17.1 s |
+| Random | 10 m/s | 95 of 100, 15.1 s | 37 of 40, 15.1 s | 99 of 100, 17.1 s |
 | `qualifier1` | 12 m/s | 10 of 10, 14.4 s | 10 of 10, 14.4 s | 10 of 10, 24.3 s |
 | `california`, one lap | 12 m/s | 10 of 10, 17.5 s | 10 of 10, 17.7 s | 10 of 10, 23.5 s |
 
@@ -225,7 +270,7 @@ uv run python -m autopilot.dcl.race --track qualifier1 --look red --speed 8 --se
 uv run python -m autopilot.dcl.race --no-attitude --track california --look red --speed 6 --seeds 10
 ```
 
-- The other options are `--start N` and `--gpu`. The speed is 4 m/s without `--speed`.
+- The other options are `--start N`, `--gpu`, `--no-layout` and `--learn` (see [Unknown tracks](#unknown-tracks); with `--learn` both flights are checked). The speed is 4 m/s without `--speed`.
 - `--no-attitude`: the stand-in sends no attitude messages, and the pilot works out the attitude itself. Without this option the pilot uses the messages.
 - The stand-in alone knows the exact position and decides if a race is finished. The drone stands still until the first command.
 - The detector works beside the commands, so they keep coming at 60 Hz.
@@ -386,5 +431,6 @@ After `wt-done.sh`, tick the task in `docs/TASKS.md` on `main` and commit.
 - [specs/real-tracks.md](specs/real-tracks.md): what the competition tracks batch must do
 - [specs/official-interface.md](specs/official-interface.md): what the batch for races through the interface must do
 - [specs/racing-line.md](specs/racing-line.md): what the racing line batch must do
+- [specs/unknown-tracks.md](specs/unknown-tracks.md): what the unknown tracks batch must do
 - [models/README.md](models/README.md): how the committed model was trained and its figures
 - [DISCLOSURE.md](DISCLOSURE.md): AI tools and open-source software used
