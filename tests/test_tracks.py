@@ -5,7 +5,7 @@ from autopilot import tracks
 from autopilot.course import OPENING, Course, wide_course
 from autopilot.tracks import TRACKS, track
 
-NAMES = ("qualifier1", "california")
+NAMES = ("qualifier1", "california", "hall")
 
 # click-b8/ai-grandprix-, course_gates_cm.json: the spawn, then the gates, in cm with x ahead,
 # y right and z up. It is flown towards -x.
@@ -23,6 +23,13 @@ CALIFORNIA = np.array([
     (12.10, 5.27, 4.05, 180), (12.10, 5.27, 1.35, 0),
     (3.96, 16.76, 1.35, 0)])
 DOUBLE = (8, 9)  # the passes through the double gate
+# gate-race-sim, gate_race/tracks/hall.json: the start and the gates in NED m, yaws in rad.
+HALL_START = (0.0, 0.0, -1.5)
+HALL = np.array([  # north, east, down, yaw
+    (8.0, -1.2, -1.8, -0.037), (16.0, -0.6, -2.6, 0.28), (23.2, 3.2, -3.4, 0.856),
+    (26.0, 11.0, -2.4, 1.679), (21.6, 18.0, -1.6, 2.724), (13.7, 16.6, -2.6, 2.992),
+    (6.5, 20.3, -3.6, 3.114), (-0.9, 17.0, -2.6, -2.165), (-1.2, 8.8, -1.7, -1.051),
+    (6.2, 4.8, -3.0, -0.496)])
 
 
 def wrap(angle):
@@ -42,17 +49,18 @@ def moves(name, seed):
     return offset, turn
 
 
-def test_the_two_tracks():
+def test_the_three_tracks():
     assert sorted(TRACKS) == sorted(NAMES)
     for name in NAMES:
         layout, course = track(name, 0)
         assert isinstance(layout, tuple) and isinstance(course, Course)
     assert len(track("qualifier1", 0)[0]) == 6
     assert len(track("california", 0)[0]) == 11
+    assert len(track("hall", 0)[0]) == 10
 
 
 def test_wide_is_a_name_beside_the_tracks_without_a_layout():
-    assert tracks.NAMES == ("california", "qualifier1", "wide")
+    assert tracks.NAMES == ("california", "hall", "qualifier1", "wide")
     for seed in (0, 7):
         layout, course = track("wide", seed)
         wanted = wide_course(seed)
@@ -92,6 +100,16 @@ def test_california_has_the_gates_of_its_source_in_flying_order():
     assert centres(layout) - layout[0].center == pytest.approx(source - source[0], abs=0.1)
     turn = wrap(np.array([gate.yaw for gate in layout]) - np.radians(heading))
     assert turn == pytest.approx(0, abs=1e-3)
+
+
+def test_hall_has_the_start_and_gates_of_its_source():
+    start, gates = TRACKS["hall"]
+    assert start == pytest.approx(HALL_START)
+    assert centres(gates) == pytest.approx(HALL[:, :3])
+    assert wrap(np.array([gate.yaw for gate in gates]) - HALL[:, 3]) == pytest.approx(0, abs=1e-6)
+    layout, course = track("hall", 0)
+    assert course.start == pytest.approx(HALL_START) and course.start_yaw == 0.0
+    assert centres(layout) == pytest.approx(HALL[:, :3] - HALL_START)
 
 
 @pytest.mark.parametrize("name", NAMES)
