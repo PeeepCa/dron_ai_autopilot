@@ -235,6 +235,12 @@ def test_there_is_no_way_to_a_gate_too_near_too_far_aside_or_too_turned(gate):
     assert way(gate, np.zeros(3), 0.0) is None
 
 
+@pytest.mark.parametrize("gate", [gate_at(76), gate_at(0, turned=51)])
+def test_the_limits_of_a_way_can_be_given_in_degrees(gate):
+    assert way(gate, np.zeros(3), 0.0) == pytest.approx(10.0)
+    assert way(gate, np.zeros(3), 0.0, bend=75.0, turned=50.0) is None
+
+
 def test_way_is_measured_from_the_origin():
     origin = np.array([20.0, -7.0, -2.0])
     gate = Gate(origin + (0.0, 8.0, 0.0), np.pi / 2)

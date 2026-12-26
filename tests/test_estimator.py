@@ -115,8 +115,10 @@ def errors(estimator, time=20.0):
 class Hover:
     """A level drone at rest at zero, facing north, with a perfect accelerometer."""
 
-    def __init__(self, *layout):
-        self.estimator = Estimator(layout=layout) if layout else Estimator()
+    def __init__(self, *layout, **options):
+        if layout:
+            options["layout"] = layout
+        self.estimator = Estimator(**options)
         self.step = 0
 
     def images(self, count, *gates, full=True):
@@ -255,9 +257,10 @@ def test_a_passed_gate_is_not_forgotten():
     assert np.allclose(passed.center, center, atol=0.1)
 
 
-def test_far_and_partly_seen_sightings_make_no_gate():
-    hover = Hover()
-    hover.images(3, (41.0, 0.0, -4.0))
+@pytest.mark.parametrize("far, distance", [(False, 30.0), (True, 41.0)])
+def test_far_and_partly_seen_sightings_make_no_gate(far, distance):
+    hover = Hover(far=far)
+    hover.images(3, (distance, 0.0, -4.0))
     hover.images(3, (16.0, 0.0, -2.0), full=False)
     assert list(hover.estimator.gates) == []
     hover.images(3, (10.0, 0.0, -1.5), full=False)
@@ -282,6 +285,15 @@ def test_three_disagreeing_sightings_in_a_row_move_a_gate():
     hover.images(1, moved)
     assert list(hover.estimator.gates) == [gate]
     assert np.allclose(gate.center, moved, atol=0.3)
+
+
+def test_a_moved_gate_counts_its_nearest_distance_anew():
+    moved = (8.0, 3.5, -1.5)
+    hover = Hover()
+    hover.images(20, OTHER)
+    hover.images(3, moved)
+    (gate,) = hover.estimator.gates
+    assert gate.nearest == pytest.approx(np.linalg.norm(moved))
 
 
 def test_disagreeing_sightings_do_not_move_a_passed_gate():
@@ -564,10 +576,10 @@ def test_a_given_attitude_is_the_present_one():
 
 # Position, velocity, accelerometer error and last gate of fly(Estimator(), 0, seconds=8.0).
 BEFORE = [
-    [12.948304948497631, 0.8990371324819248, -0.15661062987590513],
-    [2.1250969499246017, -0.7800297329465687, -0.2831641064909754],
-    [-0.03316528331948493, -0.14121097356928644, -0.16437856381189023],
-    [32.392999105172365, 1.8991674817018809, -0.6742275452334432],
+    [12.963959854868026, 0.8952616297476944, -0.16015136878846709],
+    [2.1226921391410336, -0.7801434121759919, -0.28697927728244776],
+    [-0.032795319261718435, -0.1408441363018407, -0.16382656850048166],
+    [33.72115939297161, 2.1133635449255603, -0.7016073724241708],
 ]
 
 
@@ -577,12 +589,8 @@ def test_with_an_attitude_the_results_are_as_before():
         def sense(self, time, accel, attitude):
             super().sense(time, accel, attitude, np.array([0.5, -0.4, 0.3]))
 
-    def near(frame_time, sightings):
-        """Without the far gates, which a flight without a layout now treats differently."""
-        return [s for s in sightings if np.linalg.norm(s[0]) < 22]
-
     estimator = Gyro()
-    fly(estimator, 0, seconds=8.0, extra=near)
+    fly(estimator, 0, seconds=8.0)
     position, velocity = estimator.now()
     got = [position, velocity, estimator.accel_error, estimator.gates[-1].center]
     np.testing.assert_allclose(got, BEFORE, rtol=0, atol=1e-9)
@@ -627,62 +635,93 @@ def test_a_gate_placed_after_a_nearer_one_uses_the_tilt_just_found():
     np.testing.assert_allclose(placed, turn.apply(far), atol=0.05)
 
 
-# Far gates (T84), without a layout. SIGHT points from the drone to them.
+# Far gates (T84), with `far`: without a layout and without the line. SIGHT points from the drone to them.
 SIGHT = np.array([1.0, 0.15, -0.1]) / np.linalg.norm([1.0, 0.15, -0.1])
 
 
-def test_a_gate_39_m_away_is_remembered_as_far():
+def test_without_far_no_gate_is_far():
     hover = Hover()
+    hover.images(3, 22.0 * SIGHT)
+    (gate,) = hover.estimator.gates
+    assert not gate.far
+
+
+def test_a_gate_39_m_away_is_remembered_as_far():
+    hover = Hover(far=True)
     hover.images(1, 39.0 * SIGHT)
     (gate,) = hover.estimator.gates
     assert gate.far and np.allclose(gate.center, 39.0 * SIGHT, atol=0.3)
 
 
-@pytest.mark.parametrize("first, then", [(26.0, 39.0), (39.0, 29.0)])
+@pytest.mark.parametrize("first, then", [(30.0, 39.0), (39.0, 31.0)])
 def test_a_far_gate_first_seen_at_a_wrong_distance_stays_one_gate(first, then):
-    hover = Hover()
+    hover = Hover(far=True)
     hover.images(3, first * SIGHT)
     (gate,) = hover.estimator.gates
     hover.images(1, then * SIGHT)
     assert list(hover.estimator.gates) == [gate]
     assert gate.far and gate.seen == 4
-    assert np.allclose(gate.center, then * SIGHT, atol=0.3), gate.center
+    assert np.allclose(gate.center, (first + 0.3 * (then - first)) * SIGHT, atol=0.1), gate.center
 
 
-def test_a_far_gate_follows_its_newest_sighting():
-    hover = Hover()
+def test_a_far_gate_moves_0_3_of_the_way_to_each_new_sighting():
+    # Wide seed 1005: a far gate, once measured 8 m too far, jumped to the gate behind it.
+    hover = Hover(far=True)
     hover.images(20, 30.0 * SIGHT)
-    hover.images(1, 33.0 * SIGHT)
     (gate,) = hover.estimator.gates
-    assert np.allclose(gate.center, 33.0 * SIGHT, atol=0.3), gate.center
+    for distance in (30.9, 31.53):
+        hover.images(1, 33.0 * SIGHT)
+        assert np.allclose(gate.center, distance * SIGHT, atol=0.1), gate.center
 
 
-def test_a_far_gate_seen_from_within_25_m_is_far_no_more():
-    hover = Hover()
-    hover.images(3, 30.0 * SIGHT)
-    hover.images(1, 24.0 * SIGHT)
+def test_a_far_gate_seen_from_within_15_m_is_far_no_more():
+    hover = Hover(far=True)
+    hover.images(3, 18.0 * SIGHT)
     (gate,) = hover.estimator.gates
-    assert not gate.far
-    hover.images(1, 27.0 * SIGHT)  # farther again: it stays near
+    hover.images(1, 16.0 * SIGHT)
+    assert gate.far
+    hover.images(1, 14.0 * SIGHT)
+    assert list(hover.estimator.gates) == [gate] and not gate.far
+    hover.images(1, 16.0 * SIGHT)  # farther again: it stays near
     assert not gate.far
 
 
-def test_a_far_gate_does_not_match_a_sighting_over_0_35_of_the_distance_away():
+def test_a_far_gate_does_not_match_a_sighting_over_0_3_of_the_distance_away():
     across = np.cross(SIGHT, (0.0, 0.0, 1.0))
     across /= np.linalg.norm(across)
-    hover = Hover()
+    hover = Hover(far=True)
     hover.images(3, 35.0 * SIGHT)
-    hover.images(3, 35.0 * SIGHT + 15.0 * across)  # 38 m away: 13 m would still match
+    hover.images(3, 35.0 * SIGHT + 12.0 * across)  # 37 m away: 11 m would still match
     assert len(hover.estimator.gates) == 2
     assert all(gate.far for gate in hover.estimator.gates)
 
 
-def test_a_gate_seen_from_within_25_m_matches_within_3_m_only():
-    hover = Hover()
-    hover.images(20, 20.0 * SIGHT)
-    hover.images(3, 24.0 * SIGHT)
+def test_a_gate_seen_from_within_15_m_matches_within_3_m_only():
+    hover = Hover(far=True)
+    hover.images(20, 14.0 * SIGHT)
+    hover.images(3, 18.0 * SIGHT)
     assert len(hover.estimator.gates) == 2
-    assert not any(gate.far for gate in hover.estimator.gates)
+    assert not hover.estimator.gates[0].far
+
+
+def test_a_gate_measured_a_quarter_too_short_down_to_18_m_stays_one_gate():
+    # Wide seed 1002. The drone flies at a gate 36 m ahead, at 4 m/s after 2 s.
+    estimator = Estimator(far=True)
+    gate = np.array([36.0, 3.0, -1.5])
+    x = speed = 0.0
+    for step in range(int(8.0 / DT)):
+        accel = 2.0 if step * DT < 2.0 else 0.0
+        estimator.sense(step * DT, np.array([accel, 0.0, 0.0]) - GRAVITY, LEVEL)
+        if step % EVERY == 0:
+            offset = gate - (x, 0.0, 0.0)
+            if 0.75 * np.linalg.norm(offset) > 18:
+                offset = 0.75 * offset
+            estimator.see(step * DT, [(offset, 0.0, True)])
+        x += speed * DT + accel * DT**2 / 2
+        speed += accel * DT
+    assert np.linalg.norm(gate - (x, 0.0, 0.0)) < 14
+    (known,) = estimator.gates
+    assert np.linalg.norm(known.center - gate) < 0.5, known.center
 
 
 def test_the_gates_of_a_layout_are_never_far():
@@ -694,7 +733,7 @@ def test_the_gates_of_a_layout_are_never_far():
 
 
 def test_a_known_gate_keeps_the_shortest_distance_it_was_seen_from():
-    hover = Hover()
+    hover = Hover(far=True)
     for distance in (12.0, 9.5, 11.5):
         hover.images(1, distance * SIGHT)
     (gate,) = hover.estimator.gates
