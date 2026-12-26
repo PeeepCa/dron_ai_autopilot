@@ -1,5 +1,5 @@
 """Races through the simulator interface, against the stand-in in real time:
-`python -m autopilot.dcl.race --seeds N [--start N] [--line] [--speed V] [--track NAME]
+`python -m autopilot.dcl.race --seeds N [--start N] [--line] [--speed V] [--track NAME [--no-layout]]
 [--look red] [--no-attitude] [--gpu]`.
 """
 
@@ -23,9 +23,15 @@ from autopilot.pilot import VisionPilot
 from autopilot.vision.detector import Detector
 
 
-def fly(seed, speed=4.0, track=None, look=None, attitude=True, gpu=False, line=False):
-    """One race; return the stand-in's summary with "frames_received"."""
+def fly(seed, speed=4.0, track=None, look=None, attitude=True, gpu=False, line=False,
+        known=None):
+    """One race; return the stand-in's summary with "frames_received".
+
+    `known` replaces the track's layout for the pilot: `()` for none, or gates from the start.
+    """
     layout, course = tracks.track(track, seed) if track else (None, random_course(seed))
+    if known is not None:
+        layout = known
     detector = Detector(gpu=gpu)
     detector.raw(np.zeros((HEIGHT, WIDTH, 3), np.uint8))  # the first run is slow
     pilot = VisionPilot(detector, speed=speed, layout=layout, start_yaw=course.start_yaw,
@@ -65,6 +71,8 @@ def main(argv=None):
                         help="top speed in m/s, 2 to 8 (12 with --line)")
     parser.add_argument("--track", choices=tracks.NAMES, help="race on a competition track")
     parser.add_argument("--look", choices=("red",), help="red gates before a dark world")
+    parser.add_argument("--no-layout", action="store_true",
+                        help="do not give the pilot the layout of the --track")
     parser.add_argument("--no-attitude", action="store_true", help="fly without ATTITUDE messages")
     parser.add_argument("--gpu", action="store_true", help="run the detector with CUDA")
     args = parser.parse_args(argv)
@@ -76,10 +84,14 @@ def main(argv=None):
     if not 2 <= args.speed <= top:
         parser.error(f"--speed must be from 2 to {top}")
 
+    if args.no_layout and not args.track:
+        parser.error("--no-layout needs --track")
+
     times, failed = [], False
     for seed in range(args.start, args.start + args.seeds):
         result = fly(seed, speed=args.speed, track=args.track, look=args.look,
-                     attitude=not args.no_attitude, gpu=args.gpu, line=args.line)
+                     attitude=not args.no_attitude, gpu=args.gpu, line=args.line,
+                     known=() if args.no_layout else None)
         lost = result["frames_sent"] - result["frames_received"]
         rate = result["command_rate_hz"]
         late = result["late_ms"]

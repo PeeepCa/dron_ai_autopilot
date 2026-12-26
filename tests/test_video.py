@@ -314,7 +314,8 @@ def film_by_vision(tmp_path, monkeypatch, reason, argv=(), speeds=None, roll=0.0
         return put_text(image, text, *args, **kwargs)
 
     def fly_by_vision(seed, detector=None, on_step=None, speed=None, place=None, track=None,
-                      look=None, line=False):
+                      look=None, line=False, known=None):
+        assert known is None, "gates without the option"
         assert not line, "a line without the option"
         assert place is None, "a place without --place"
         assert track is None and look is None, "a track or a look without the option"
@@ -508,9 +509,10 @@ def test_vision_video_passes_the_place_and_the_speed_on(tmp_path, monkeypatch):
     place, flights = StandInPlace(), []
 
     def fake(seed, detector=None, on_step=None, speed=None, place=None, track=None, look=None,
-             line=False):
+             line=False, known=None):
         assert not line, "a line without the option"
         assert track is None and look is None, "a track or a look without the option"
+        assert known is None, "gates without the option"
         flights.append((seed, speed, place))
         return race.VisionResult(seed, "finished", 2, 5.0, 0.9, 0.5, 5.0)
 
@@ -602,8 +604,9 @@ def test_vision_video_passes_the_track_and_the_look_on(tmp_path, monkeypatch, ar
     flights = []
 
     def fake(seed, detector=None, on_step=None, speed=None, place=None, track=None, look=None,
-             line=False):
+             line=False, known=None):
         assert not line, "a line without the option"
+        assert known is None, "gates without the option"
         flights.append((seed, speed, place, track, look))
         return race.VisionResult(seed, "finished", 6, 5.0, 0.9, 0.5, 5.0)
 
@@ -696,3 +699,50 @@ def test_racing_line_usage_errors_of_the_video(tmp_path, monkeypatch, capsys, ar
     assert stop.value.code == 2 and not path.exists()
     assert "unrecognized" not in message
     assert all(word in message for word in words), message
+
+
+# Without the track's layout (T83).
+
+
+@pytest.mark.parametrize("known", [None, (), (Gate(np.array((9.0, 1.0, 0.5)), 0.2),)],
+                         ids=["track", "none", "others"])
+def test_known_gates_of_record_vision_reach_the_pilot(tmp_path, monkeypatch, known):
+    from autopilot.tracks import track
+
+    made = pilot_options(monkeypatch, lambda: video.record_vision(
+        0, tmp_path / "known.mp4", detector=StandIn(), track="qualifier1", known=known))
+
+    layout, course = track("qualifier1", 0)
+    wanted = layout if known is None else known
+    assert [tuple(g.center) for g in made["layout"] or ()] == [tuple(g.center) for g in wanted]
+    assert made["start_yaw"] == course.start_yaw
+
+
+@pytest.mark.parametrize("argv, known", [([], None), (["--no-layout"], ())])
+def test_no_layout_option_of_the_video(tmp_path, monkeypatch, argv, known):
+    flights = []
+
+    def fake(seed, detector=None, on_step=None, speed=None, place=None, track=None, look=None,
+             line=False, known=None):
+        flights.append((track, known))
+        return race.VisionResult(seed, "finished", 6, 5.0, 0.9, 0.5, 5.0)
+
+    monkeypatch.setattr(race, "fly_by_vision", fake)
+    with pytest.raises(SystemExit) as stop:
+        video.main(["--vision", "--track", "qualifier1", "--seed", "0",
+                    "--out", str(tmp_path / "v.mp4"), *argv], detector=StandIn())
+    assert not stop.value.code
+    assert flights == [("qualifier1", known)]
+
+
+@pytest.mark.parametrize("argv", [["--vision"], ["--detect"], []])
+def test_video_no_layout_needs_a_track(tmp_path, monkeypatch, capsys, argv):
+    for name in ("fly", "fly_by_vision"):
+        monkeypatch.setattr(race, name, lambda *a, **k: pytest.fail("flew"))
+    path = tmp_path / "no.mp4"
+    with pytest.raises(SystemExit) as stop:
+        video.main(["--seed", "0", "--out", str(path), "--no-layout", *argv], detector=StandIn())
+    message = capsys.readouterr().err.strip().splitlines()[-1]
+    assert stop.value.code == 2 and not path.exists()
+    assert "unrecognized" not in message
+    assert "--no-layout" in message and "--track" in message, message
