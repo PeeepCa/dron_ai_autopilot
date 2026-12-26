@@ -190,7 +190,7 @@ For a track whose layout the pilot does not know. All three options need `--visi
 - `--no-layout` (with `--track`): the pilot gets no layout of the track. The video has it too.
 - `--learn` (with `--track`): each seed is flown twice. The first flight has no layout and no line, at `--speed` but 8 m/s at most. The second gets the gates the pilot learned as its layout, with your `--speed` and `--line`. The course is the same, the sensor errors and images differ. If the first flight fails, the seed counts as failed. The result and time are the second flight's. The gates are not saved in a file. Not with `--no-layout`.
 
-**Without a layout, the new search is used only without `--line`. So fly an unknown track with `--learn`.** The new search uses gates up to 40 m away (else 25 m), looks farther to each side and flies on while it looks. The usual random courses have no layout either, so their races without `--line` use it too.
+**Without a layout, the new search is used only without `--line`. So fly an unknown track with `--learn`.** The new search uses gates up to 40 m away (else 25 m), looks farther to each side and flies on while it looks. The usual random courses have no layout either, so their races without `--line` use it too. Only the race at 8 m/s in our simulator was measured again (99 of 100). The other results on random courses without `--line` (4 m/s, no attitude, interface, flight controllers, Jetson) are from before the new search.
 
 ```
 uv run python -m autopilot.race --vision --track wide --look red --speed 8 --seeds 50
