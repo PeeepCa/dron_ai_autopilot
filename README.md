@@ -320,10 +320,33 @@ This flies by camera only, at 8 m/s. With `--track-file FILE` the autopilot also
 | --- | --- | --- | --- |
 | easy | 10 of 10, 13.0 s | not flown | not flown |
 | medium | 10 of 10, 17.0 s | not flown | not flown |
-| hard | 0 of 10 | 10 of 10, 20.2 s | 2 of 3, 17.0 s |
-| hall (indoor) | 7 of 10, 15.9 s | 10 of 10, 14.0 s | not flown |
+| hard | 0 of 10 (before batch 10) | 10 of 10, 20.2 s | 2 of 3, 17.0 s |
+| hall (indoor) | 7 of 10, 15.9 s (before batch 10) | 10 of 10, 14.0 s | not flown |
 
 Measured in real time on a 4-core Linux computer with version 0.3.0 (the last column with 0.2.0, which has the same physics and images).
+
+**Learning.** With `--learn` the autopilot flies by camera only until it finishes a race, at 8 m/s at most. Then it remembers the gates it found and races through them at `--speed`. After two failed races in a row it learns again. Choose more than 1 race on the page:
+
+```
+uv run --python 3.12 python -m autopilot.dcl.join --learn --speed 12
+```
+
+**Tracks of the 2026 competition.** They are in `tracks/`, not in the public simulator. This puts them into its menu:
+
+```
+gate-race --tracks tracks
+```
+
+`qualifier1` opens in the location neon, `california` in the hall. California cannot be learned: after gate 5 the next gate must be flown from its far side, and the camera cannot see that. Give the autopilot its file: `--track-file tracks/california.json`.
+
+| track | option | races | result |
+| --- | --- | --- | --- |
+| qualifier1 | `--learn --speed 12` | 4 | learned in race 1 (23.1 s), then 13.8 s, 4 of 4 finished |
+| hard | `--learn --speed 12` | 5 | two races failed, learned in race 3 (24.1 s), then 16.9 s |
+| hall | `--learn --speed 12` | 5 | one race failed, learned in race 2 (15.7 s), then 12.1 s |
+| california | `--track-file`, 8 m/s | 3 | 3 of 3, 19.1 s |
+
+These are few races, so the share of finished races is only a first sign. The camera images look the same in every location; neon changes only what you see.
 
 ## Real places
 
