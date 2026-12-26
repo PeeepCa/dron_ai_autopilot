@@ -125,3 +125,4 @@ One line per architecture decision, newest last, written by the architect on mai
 - D117 (2026-12-26): assumption: a first pass through a gate from the wrong side costs nothing but time, as in our judge | why: the pilot can tell only near the gate that it came from the wrong side, and season 2 has no published rules yet | tasks: T93
 - D118 (2026-12-26): assumption: of two stacked gates the upper one is flown first, then the lower one straight back | why: California is the only known track with such gates, and nothing in the image shows the order | tasks: T93
 - D119 (2026-12-26): the limit in California without a layout is 40 of 50, not 45 | why: the trial finished 17 of 20, and the failures at the sixth gate are not solved yet | tasks: T94
+- D120 (2026-12-26): a gate 2 to 3 m from a known one is new if it is whole and nearer than 15 m; the known one need only be matched in the same image, not whole | why: this is what the trial raced with | tasks: T92
