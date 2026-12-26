@@ -57,6 +57,7 @@ class KnownGate:
     seen: int = 1
     passed: bool = False
     far: bool = False  # never seen from within 25 m
+    nearest: float = np.inf  # shortest distance it was seen from
     rejected: int = 0  # disagreeing sightings in a row
     missed: int = 0  # images that should have shown it and did not
 
@@ -347,6 +348,7 @@ class Estimator:
             if gate.rejected >= 3 and not gate.passed:
                 self._place(self._gate(nearest), offset, R)
                 gate.yaw, gate.yaw_weight = yaw, _yaw_weight(offset, full)
+                gate.nearest = distance
                 gate.last_seen, gate.rejected, gate.seen = (
                     frame_time,
                     0,
@@ -361,7 +363,7 @@ class Estimator:
             self.gates.append(
                 KnownGate(
                     seen_at, yaw, frame_time, _yaw_weight(offset, full), bool(full),
-                    far=distance > 25,
+                    far=distance > 25, nearest=distance,
                 )
             )
 
@@ -405,5 +407,6 @@ class Estimator:
             gate.yaw_weight *= 0.9  # so that a wrong average gives way in the end
         gate.full = gate.full or bool(full)
         gate.seen += 1
+        gate.nearest = min(gate.nearest, np.linalg.norm(offset))
         gate.last_seen = frame_time
         gate.rejected = 0
