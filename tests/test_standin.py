@@ -4,8 +4,11 @@ import select
 import socket
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import Future
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -22,7 +25,7 @@ from autopilot.dcl.vision import Reassembler
 from autopilot.race import EXPOSURE
 from autopilot.sim.rotorpy_link import MAX_THRUST_TO_WEIGHT
 from autopilot.sim.scenery import Scenery
-from autopilot.types import ExactState, Observation
+from autopilot.types import Command, ExactState, Observation
 
 SECONDS = 5
 IDLE, IGNORED, ROLL = 1.5, 1.0, 0.6  # phase lengths, from the first IMU message
@@ -426,6 +429,80 @@ def test_killed_standin_leaves_no_process():
         finally:
             proc.kill()
         proc.communicate(timeout=10)
+
+
+def test_the_wide_track_reaches_the_standins_race(monkeypatch, capsys):
+    flown = []
+    monkeypatch.setattr(standin, "race", lambda **options: flown.append(options) or {})
+    monkeypatch.setattr(sys, "argv", ["standin", "--race", "--seed", "3", "--track", "wide"])
+    standin.main()
+    assert [(options["seed"], options["track"]) for options in flown] == [(3, "wide")]
+
+
+def test_the_sensor_seed_reaches_the_standins_race(monkeypatch, capsys):
+    flown = []
+    monkeypatch.setattr(standin, "race", lambda **options: flown.append(options) or {})
+    monkeypatch.setattr(sys, "argv",
+                        ["standin", "--race", "--seed", "3", "--sensor-seed", "503"])
+    standin.main()
+    assert [(options["seed"], options["sensor_seed"]) for options in flown] == [(3, 503)]
+
+
+def test_the_sensor_seed_changes_the_standins_errors_and_images_only(monkeypatch):
+    """A short real race, with no thrust and nothing drawn."""
+    seeds = {}
+
+    class Noisy(standin.Sensors):
+        def __init__(self, seed):
+            seeds["sensors"] = seed
+            super().__init__(seed)
+
+    def scenery(seed, *args, **kwargs):
+        seeds["images"] = seed
+        return SimpleNamespace(draw=lambda *view: None)
+
+    class Pool:
+        """One drawing process, in this one; it draws nothing."""
+
+        def __init__(self, workers, context, initializer, initargs):
+            initializer(*initargs)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *error):
+            return False
+
+        def submit(self, fn, *args):
+            future = Future()
+            future.set_result(b"image")
+            return future
+
+    def link(seed, course):
+        seeds["drone and course"] = seed
+        return real_link(seed, course)
+
+    real_link = standin._link
+    processes = SimpleNamespace(
+        parent_process=lambda: SimpleNamespace(join=threading.Event().wait),
+        get_context=lambda method: SimpleNamespace(
+            Barrier=lambda parties: SimpleNamespace(wait=lambda: None)),
+    )
+    monkeypatch.setattr(standin, "multiprocessing", processes)
+    monkeypatch.setattr(standin, "ProcessPoolExecutor", Pool)
+    monkeypatch.setattr(standin, "Sensors", Noisy)
+    monkeypatch.setattr(standin, "Scenery", scenery)
+    monkeypatch.setattr(standin, "_scenery", None, raising=False)
+    monkeypatch.setattr(standin, "_link", link)
+    monkeypatch.setattr(standin, "_receive", lambda *args: Command(0.0, (0.0, 0.0, 0.0)))
+    threads = cv2.getNumThreads()
+    try:
+        summary = standin.race(3, "127.0.0.1", free_port(), free_port(), sensor_seed=503)
+    finally:
+        cv2.setNumThreads(threads)
+
+    assert summary["reason"] == "ground hit"
+    assert seeds == {"sensors": 503, "images": 503, "drone and course": 3}
 
 
 def test_race_images_are_the_scenerys(crashed):
