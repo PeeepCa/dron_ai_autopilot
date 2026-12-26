@@ -13,6 +13,7 @@ from autopilot.course import Course, Gate, way
 from autopilot.estimator import Estimator
 from autopilot.line import LineController
 from autopilot.types import Command, ExactState
+from autopilot.vision.blue import SLOPES, blue_beyond
 from autopilot.vision.detector import Detection, Detector, decode
 from autopilot.vision.partial import locate_partial, partial
 from autopilot.vision.pose import locate
@@ -20,6 +21,15 @@ from autopilot.vision.pose import locate
 
 ROLL_SEEN = 0.6  # rad, the steepest roll among the detector's training images
 BLIND = 0.7  # s without sight of a near gate, then slower
+FIRST_LIMITS = (30.0, 75.0)  # of `way` to the first gate: the drone starts facing it
+STACKED_APART = 1.2  # m sideways, less than this for two gates on top of each other
+STACKED_HEIGHT = (2.0, 3.5)  # m between their centres
+JUDGED_FROM = (2.0, 7.0)  # m, images in this range show whether the blue line goes on
+NEAR = 5.0  # m, nearer images are enough if there are two
+STOPPED = 0.15  # less blue than this straight on, and
+SLOPED = 0.35  # less than this on the slope to the next gate: the line stops,
+LINE = 0.5  # but only with more than this on some slope, else there may be no line at all
+LOOKED = 6.7  # s of looking around, then the last gate is flown again if its line stops
 
 
 def _levelled(frame, attitude):
@@ -32,6 +42,12 @@ def _levelled(frame, attitude):
     turn = cv2.getRotationMatrix2D(middle, -np.degrees(roll), 1.0)
     frame = cv2.warpAffine(frame, turn, (WIDTH, HEIGHT), borderMode=cv2.BORDER_REPLICATE)
     return frame, cv2.invertAffineTransform(turn)
+
+
+def _stacked(upper, lower):
+    apart = lower.center - upper.center
+    low, high = STACKED_HEIGHT
+    return np.linalg.norm(apart[:2]) < STACKED_APART and low < apart[2] < high
 
 
 class VisionPilot:
@@ -64,6 +80,9 @@ class VisionPilot:
         self._job = None  # (answer to come, image, time)
         self._thread = ThreadPoolExecutor(1) if background else None
         self._search = 0  # commands without a next gate
+        self._blue = {}  # gate to (distance, shares of blue behind it) of each image
+        self._turned = set()  # gates flown again because the line stops behind them
+        self._back = None  # gate to be flown back, kept as the next one until passed
 
     def sense(self, obs):
         self.estimator.sense(obs.time, obs.accel, obs.attitude, obs.gyro)
@@ -146,6 +165,38 @@ class VisionPilot:
         self.found, self.partials, sightings = answer
         self.looked, self._frame_time = frame, time
         self.estimator.see(time, sightings)
+        n = self._controller.next_gate
+        if self._far and 0 < n < len(self._route) and self._route[n] not in self._turned:
+            gate = self._route[n]
+            attitude = self.estimator.attitude_at(time)
+            low, high = JUDGED_FROM
+            for offset, yaw, full in sightings:
+                distance = np.linalg.norm(offset)
+                seen_at = self.estimator.now()[0] + offset
+                if full and low < distance < high and np.linalg.norm(seen_at - gate.center) < 2:
+                    shares = blue_beyond(frame, attitude, offset, yaw)
+                    self._blue.setdefault(gate, []).append((distance, shares))
+
+    def _goes_on(self, gate, slope):
+        """Whether the blue line goes on behind the gate, as far as it was seen."""
+        if gate is self._route[0]:  # its direction is known from the start
+            return True
+        votes = self._blue.get(gate, [])
+        near = [shares for distance, shares in votes if distance < NEAR]
+        seen = np.array(near if len(near) >= 2 else [shares for _, shares in votes])
+        if len(seen) < 2:
+            return True
+        count = (~np.isnan(seen)).sum(axis=0)
+        shares = np.divide(np.nansum(seen, axis=0), count,
+                           out=np.full(len(SLOPES), np.nan), where=count > 0)
+        flat, there = shares[np.argmin(abs(SLOPES))], shares[np.argmin(abs(SLOPES - slope))]
+        return not (flat < STOPPED and not there >= SLOPED and (shares > LINE).any())
+
+    def _fly_back(self, gate, yaw):
+        """Make a gate the next one, flown with this yaw."""
+        gate.yaw, gate.passed = yaw, False
+        self._back = gate
+        self._search = 0
 
     def _choose(self, position, attitude):
         """Take the nearest likely gate as the next one (D48)."""
@@ -154,6 +205,19 @@ class VisionPilot:
             return
         next_gate = self._controller.next_gate
         passed = self._route[:next_gate]
+        if self._back in self._route[next_gate:]:
+            return
+        self._back = None
+        # Only the last passed gate and those ahead can still be judged.
+        self._blue = {gate: votes for gate, votes in self._blue.items()
+                      if gate in self.estimator.gates and (not gate.passed or gate in passed[-1:])}
+        if self._far and passed and next_gate >= len(self._route) - 1:
+            last = passed[-1]
+            for gate in self.estimator.gates:
+                if not gate.passed and gate.seen >= 5 and _stacked(last, gate):
+                    self._fly_back(gate, last.yaw + np.pi)
+                    self._route = [*passed, gate]
+                    return
         if passed:
             origin, heading = passed[-1].center, passed[-1].yaw
         else:
@@ -170,7 +234,7 @@ class VisionPilot:
 
         strong = (self._far and current is not None and current.seen >= 15
                   and self._frame_time - current.last_seen < 1.5)
-        candidates = []
+        candidates, refused = [], False
         for gate in self.estimator.gates:
             stale = self._frame_time - gate.last_seen > 1.5
             weak = gate.seen < 12 or (stale and gate.seen < 15)
@@ -188,17 +252,36 @@ class VisionPilot:
             behind = self._far and np.cos(gate.yaw - bearing) < 0  # both sides look the same
             # The yaw of a far gate is too rough to be judged.
             facing = Gate(gate.center, bearing if gate.far else gate.yaw + np.pi * behind)
-            length = way(facing, origin, heading, *self._limits)
+            limits = FIRST_LIMITS if self._far and not passed else self._limits
+            length = way(facing, origin, heading, *limits)
+            # The line is level near the gate, hence not the plain slope to the next one.
+            if (self._far and passed and length is not None and passed[-1] not in self._turned
+                    and not self._goes_on(passed[-1], 7.5 * leg[2] / (leg[:2] @ leg[:2]))):
+                refused = True
+                continue
             if length is not None:
                 # The present choice is kept unless another is 1.5 m nearer.
                 extra = 4 * weak + 4 * (stale and gate.seen < 12) + (0 if gate is current else 1.5)
                 candidates.append((length + extra, gate, behind))
         if candidates:
             _, best, behind = min(candidates, key=lambda c: c[0])
+            for gate in self.estimator.gates:  # of two stacked gates the upper one first
+                if self._far and not gate.passed and gate.seen >= 5 and _stacked(gate, best):
+                    gate.yaw = best.yaw
+                    best = gate
+                    break
             best.yaw += np.pi * behind
             if best is not current:
                 self._route = [*passed, best]
                 self._search = 0
+        elif (self._far and passed and (refused or self._search > LOOKED * 60)
+              and passed[-1] not in self._turned and not self._goes_on(passed[-1], 0.0)):
+            last = passed[-1]
+            self._turned.add(last)
+            self._fly_back(last, last.yaw + np.pi)
+            self._route = passed
+            self._controller.next_gate -= 1
+            self._controller.been_before = False
 
     def _choose_after(self, present):
         """Add the likely gate after the next one; `present` holds the one chosen before."""
