@@ -262,19 +262,23 @@ Details: [specs/official-interface.md](specs/official-interface.md).
 [gate-race-sim](https://github.com/PeeepCa/gate-race-sim) is our public simulator with a 3D view. It has no autopilot inside. `autopilot.dcl.join` flies ours in it, race after race, until Ctrl-C. Start the simulator in one terminal and the autopilot in another, in either order. Then press Start on the page:
 
 ```
+uv tool install --python 3.12 git+https://github.com/PeeepCa/gate-race-sim   # once
 gate-race
-uv run python -m autopilot.dcl.join
+uv run --python 3.12 python -m autopilot.dcl.join                            # second terminal
 ```
+
+It also works on a Mac: one race on `easy` at GitHub on macOS 15 (Intel), 8 of 8 gates in 13.3 s. That computer was too slow for real time (9 s late). With Python 3.15 the installation fails on Apple chips, because a needed package has no ready file for it; so both commands name 3.12.
 
 This flies by camera only, at 8 m/s. With `--track-file FILE` the autopilot also knows where the gates of that track are, and flies the racing line, up to `--speed 12`. Choose the same track on the page.
 
 | track | without the track file, 8 m/s | with it, 8 m/s | with it, 12 m/s |
 | --- | --- | --- | --- |
-| easy | 10 of 10, 13.3 s | not flown | not flown |
-| medium | 10 of 10, 16.7 s | not flown | not flown |
-| hard | 0 of 10 | 3 of 3, 19.9 s | 2 of 3, 17.0 s |
+| easy | 10 of 10, 13.0 s | not flown | not flown |
+| medium | 10 of 10, 17.0 s | not flown | not flown |
+| hard | 0 of 10 | 10 of 10, 20.2 s | 2 of 3, 17.0 s |
+| hall (indoor) | 7 of 10, 15.9 s | 10 of 10, 14.0 s | not flown |
 
-Measured in real time on a 4-core Linux computer with version 0.2.0. The first column was flown with the autopilot of batch 8.
+Measured in real time on a 4-core Linux computer with version 0.3.0 (the last column with 0.2.0, which has the same physics and images).
 
 ## Real places
 
