@@ -56,6 +56,7 @@ class KnownGate:
     full: bool  # seen with all four corners at least once
     seen: int = 1
     passed: bool = False
+    far: bool = False  # never seen from within 25 m
     rejected: int = 0  # disagreeing sightings in a row
     missed: int = 0  # images that should have shown it and did not
 
@@ -307,13 +308,18 @@ class Estimator:
             S = H @ self._P @ H.T + R
             score = residual @ np.linalg.solve(S, residual)
             gap = np.linalg.norm(residual)
-            if (score < 16 and gap < 3 or gap < 0.7) and (
+            reach = max(3, 0.35 * distance) if self.gates[index].far else 3
+            if (score < 16 and gap < reach or gap < 0.7) and (
                 best is None or score < best[0]
             ):
                 best = (score, index, H, S, residual)
         if best:
             _, index, H, S, residual = best
-            self._correct(index, H, S, R, residual, full)
+            if self.gates[index].far:
+                self._place(self._where(index), offset, R)
+                self.gates[index].far = distance > 25
+            else:
+                self._correct(index, H, S, R, residual, full)
             for other in range(len(self.gates)):
                 if self._where(other) == self._where(index):
                     self._match(self.gates[other], frame_time, offset, yaw, full)
@@ -346,7 +352,7 @@ class Estimator:
                     0,
                     max(6, gate.seen),
                 )
-        elif distance < 25 and all(gap > 3 for gap in gaps):
+        elif distance < 40 and all(gap > 3 for gap in gaps):
             size = len(self._x)
             self._x = np.concatenate((self._x, np.zeros(3)))
             self._P = np.pad(self._P, (0, 3))
@@ -354,7 +360,8 @@ class Estimator:
             used.add(len(self.gates))
             self.gates.append(
                 KnownGate(
-                    seen_at, yaw, frame_time, _yaw_weight(offset, full), bool(full)
+                    seen_at, yaw, frame_time, _yaw_weight(offset, full), bool(full),
+                    far=distance > 25,
                 )
             )
 
