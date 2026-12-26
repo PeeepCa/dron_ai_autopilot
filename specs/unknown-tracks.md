@@ -38,8 +38,8 @@ The vision pilot flies a track whose layout it doesn't know, remembers the gates
 |---|---|---|
 | Pilot of batch 9, qualifier and California, no layout, 6 m/s | 0 of 8 | |
 | Qualifier, no layout, 8 m/s | 8 of 8 | 25.8 s |
-| Wide, no layout, 8 m/s | 23 of 24 | 37.0 s |
-| Qualifier, flown twice, second at 12 m/s with the line | 7 of 8 | 14.4 s |
+| Wide, no layout, 8 m/s | 23 of 24 | 37.2 s |
+| Qualifier, flown twice, second at 12 m/s with the line | 7 of 8 | 14.3 s |
 | Wide, flown twice, second at 12 m/s with the line | 20 of 24 | 23.6 s |
 | Usual random courses, 8 m/s, normal look | 59 of 60 | |
 
