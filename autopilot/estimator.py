@@ -253,11 +253,12 @@ class Estimator:
             gate = self.gates[index]
             if gate.passed:
                 continue
-            # Our courses have no gates within 3 m of each other: the older one is a stale copy.
+            # Gates this close are one, the older a stale copy; with `far`, stacked gates are not.
+            apart = 2 if self._far else 3
             forget = (gate.seen < 6 and frame_time - gate.last_seen > 1) or any(
                 other.seen >= 12
                 and other.last_seen > gate.last_seen + 0.3
-                and np.linalg.norm(self._x[self._gate(i)] - self._x[self._gate(index)]) < 3
+                and np.linalg.norm(self._x[self._gate(i)] - self._x[self._gate(index)]) < apart
                 for i, other in enumerate(self.gates)
             )
             # Only an image that shows a well-known gate can tell that another one is not there.
@@ -338,6 +339,8 @@ class Estimator:
             np.linalg.norm(seen_at - self._x[self._gate(i)]) for i in range(len(self.gates))
         ]
         nearest = int(np.argmin(gaps)) if gaps else None
+        # A stacked gate: under 3 m from one that this same image has already matched.
+        stacked = self._far and full and distance < 15
         if (
             full
             and distance < 12
@@ -357,7 +360,9 @@ class Estimator:
                     0,
                     max(6, gate.seen),
                 )
-        elif distance < (40 if self._far else 25) and all(gap > 3 for gap in gaps):
+        elif distance < (40 if self._far else 25) and all(
+            gap > 3 or (stacked and gap > 2 and i in used) for i, gap in enumerate(gaps)
+        ):
             size = len(self._x)
             self._x = np.concatenate((self._x, np.zeros(3)))
             self._P = np.pad(self._P, (0, 3))
