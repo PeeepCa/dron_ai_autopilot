@@ -1,4 +1,4 @@
-"""Races by seed: `python -m autopilot.race [--vision [--line] [--speed V] [--gpu] [--no-attitude] [--place NAME | --track NAME [--no-layout] --look red]] [--start N] --seeds N`."""
+"""Races by seed: `python -m autopilot.race [--vision [--line] [--speed V] [--gpu] [--no-attitude] [--place NAME | --track NAME [--no-layout | --learn] --look red]] [--start N] --seeds N`."""
 
 import argparse
 import multiprocessing
@@ -83,13 +83,14 @@ def fly(seed, controller=None, on_step=None):
 
 
 def fly_by_vision(seed, detector=None, on_step=None, speed=None, place=None, track=None,
-                  look=None, attitude=True, line=False, known=None):
+                  look=None, attitude=True, line=False, known=None, sensor_seed=None):
     """One race by images and motion samples; exact state only feeds the simulator and score.
 
     Without `attitude` the drone first stands still and the pilot gets none; the result's time
     is that of the flight.
 
     `known` replaces the track's layout for the pilot: `()` for none, or gates from the start.
+    `sensor_seed` is the seed of the sensor errors and images, by default `seed`.
 
     `on_step(obs, tracker, pilot, image)` sees the start and every physics step.
     """
@@ -101,8 +102,9 @@ def fly_by_vision(seed, detector=None, on_step=None, speed=None, place=None, tra
     if known is not None:
         layout = known
     link = _link(seed, course)
-    sensors = Sensors(seed)
-    scenery = Scenery(seed, 0.0 if speed is None else EXPOSURE, place, look)
+    noise_seed = seed if sensor_seed is None else sensor_seed
+    sensors = Sensors(noise_seed)
+    scenery = Scenery(noise_seed, 0.0 if speed is None else EXPOSURE, place, look)
     tracker = Tracker(course)
     pilot = VisionPilot(detector, speed=CRUISE if speed is None else speed,
                         layout=layout, start_yaw=course.start_yaw, line=line)
@@ -144,6 +146,27 @@ def fly_by_vision(seed, detector=None, on_step=None, speed=None, place=None, tra
                         worst, error, 1000 * float(np.median(image_times)))
 
 
+def learn_by_vision(seed, detector=None, speed=None, track=None, look=None, attitude=True,
+                    line=False):
+    """Fly without a layout at 8 m/s at most, then race with the learned gates.
+
+    The result is the second flight's, or the first's if that did not finish.
+    """
+    seen = {}
+    options = {"detector": detector, "track": track, "look": look, "attitude": attitude}
+    first = fly_by_vision(seed, speed=None if speed is None else min(speed, 8.0), known=(),
+                          on_step=lambda obs, tracker, pilot, image: seen.update(pilot=pilot),
+                          **options)
+    if first.reason != "finished":
+        return replace(first, reason=f"{first.reason} in the first flight")
+    return fly_by_vision(seed, speed=speed, line=line, known=seen["pilot"].learned(),
+                         sensor_seed=seed + 500, **options)
+
+
+def _learn_on_gpu(seed, speed, track, look, attitude, line):
+    return learn_by_vision(seed, Detector(gpu=True), speed, track, look, attitude, line)
+
+
 def _fly_on_gpu(seed, speed, track, look, attitude, line, known):
     return fly_by_vision(seed, detector=Detector(gpu=True), speed=speed, track=track, look=look,
                          attitude=attitude, line=line, known=known)
@@ -163,6 +186,8 @@ def main(argv=None):
     parser.add_argument("--look", choices=("red",), help="red gates before a dark world")
     parser.add_argument("--no-layout", action="store_true",
                         help="do not give the pilot the layout of the --track")
+    parser.add_argument("--learn", action="store_true",
+                        help="fly each seed without a layout, then with the learned gates")
     parser.add_argument("--no-attitude", action="store_true",
                         help="stand still for 1 s, then fly without the attitude")
     args = parser.parse_args(argv)
@@ -184,6 +209,10 @@ def main(argv=None):
             parser.error(f"{option} cannot be used with --place")
     if args.no_layout and not args.track:
         parser.error("--no-layout needs --track")
+    if args.learn and not args.track:
+        parser.error("--learn needs --track")
+    if args.learn and args.no_layout:
+        parser.error("--learn cannot be used with --no-layout")
     if args.no_attitude and not args.vision:
         parser.error("--no-attitude needs --vision")
     if args.no_attitude and args.place is not None:
@@ -207,6 +236,10 @@ def main(argv=None):
         race = partial(_fly_on_gpu if args.gpu else fly_by_vision, speed=args.speed,
                        track=args.track, look=args.look, attitude=not args.no_attitude,
                        line=args.line, known=() if args.no_layout else None)
+    if args.learn:
+        race = partial(_learn_on_gpu if args.gpu else learn_by_vision, speed=args.speed,
+                       track=args.track, look=args.look, attitude=not args.no_attitude,
+                       line=args.line)
     if place:
         # The scan is on the graphics chip: the seeds are flown here, one after another.
         race = partial(fly_by_vision, detector=Detector(gpu=True) if args.gpu else None,

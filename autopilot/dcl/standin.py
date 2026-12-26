@@ -2,7 +2,7 @@
 
 `python -m autopilot.dcl.standin --seconds S --seed N` flies nominal physics and
 never sends position.
-`python -m autopilot.dcl.standin --race --seed N [--track NAME] [--look red] [--no-attitude]`
+`python -m autopilot.dcl.standin --race --seed N [--track NAME] [--look red] [--no-attitude] [--sensor-seed N]`
 flies one race of our simulator.
 """
 
@@ -146,12 +146,14 @@ def run(seconds, seed, host, mavlink_port, vision_port):
     }
 
 
-def race(seed, host, mavlink_port, vision_port, track=None, look=None, attitude=True):
+def race(seed, host, mavlink_port, vision_port, track=None, look=None, attitude=True,
+         sensor_seed=None):
     """Serve one race, which the drone starts with the first command; return the summary."""
     cv2.setNumThreads(1)
     course = tracks.track(track, seed)[1] if track else random_course(seed)
     link = _link(seed, course)
-    sensors = Sensors(seed)
+    noise_seed = seed if sensor_seed is None else sensor_seed
+    sensors = Sensors(noise_seed)
     tracker = Tracker(course)
     telemetry = _Udp((host, mavlink_port))
     vision = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -166,7 +168,7 @@ def race(seed, host, mavlink_port, vision_port, track=None, look=None, attitude=
     # Processes, not threads: drawing must not hold up the physics.
     context = multiprocessing.get_context("spawn")
     with ProcessPoolExecutor(DRAWERS, context, _start_drawing,
-                             (context.Barrier(DRAWERS), seed, look, course)) as pool:
+                             (context.Barrier(DRAWERS), noise_seed, look, course)) as pool:
         for ready in [pool.submit(os.getpid) for _ in range(DRAWERS)]:
             ready.result()  # before the clock starts
         start = time.perf_counter()
@@ -234,6 +236,8 @@ def main():
     parser.add_argument("--look", choices=("red",), help="red gates before a dark world")
     parser.add_argument("--no-attitude", dest="attitude", action="store_false",
                         help="send no ATTITUDE messages")
+    parser.add_argument("--sensor-seed", type=int,
+                        help="seed of the sensor errors and images, by default --seed")
     args = vars(parser.parse_args())
     seconds = args.pop("seconds")
     if args.pop("race"):
@@ -241,8 +245,9 @@ def main():
     else:
         if seconds is None:
             parser.error("--seconds is required without --race")
-        if args.pop("track") or args.pop("look") or not args.pop("attitude"):
-            parser.error("--track, --look and --no-attitude need --race")
+        if (args.pop("sensor_seed") is not None or args.pop("track") or args.pop("look")
+                or not args.pop("attitude")):
+            parser.error("--track, --look, --no-attitude and --sensor-seed need --race")
         summary = run(seconds, **args)
     print(json.dumps(summary))
 

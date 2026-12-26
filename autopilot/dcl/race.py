@@ -1,6 +1,6 @@
 """Races through the simulator interface, against the stand-in in real time:
-`python -m autopilot.dcl.race --seeds N [--start N] [--line] [--speed V] [--track NAME [--no-layout]]
-[--look red] [--no-attitude] [--gpu]`.
+`python -m autopilot.dcl.race --seeds N [--start N] [--line] [--speed V]
+[--track NAME [--no-layout | --learn]] [--look red] [--no-attitude] [--gpu]`.
 """
 
 import os
@@ -24,11 +24,17 @@ from autopilot.vision.detector import Detector
 
 
 def fly(seed, speed=4.0, track=None, look=None, attitude=True, gpu=False, line=False,
-        known=None):
+        known=None, sensor_seed=None):
     """One race; return the stand-in's summary with "frames_received".
 
     `known` replaces the track's layout for the pilot: `()` for none, or gates from the start.
+    `sensor_seed` is the seed of the sensor errors and images, by default `seed`.
     """
+    return _fly(seed, speed, track, look, attitude, gpu, line, known, sensor_seed)[0]
+
+
+def _fly(seed, speed, track, look, attitude, gpu, line=False, known=None, sensor_seed=None):
+    """`fly`, which also returns the pilot."""
     layout, course = tracks.track(track, seed) if track else (None, random_course(seed))
     if known is not None:
         layout = known
@@ -41,6 +47,7 @@ def fly(seed, speed=4.0, track=None, look=None, attitude=True, gpu=False, line=F
     command += ["--track", track] if track else []
     command += ["--look", look] if look else []
     command += [] if attitude else ["--no-attitude"]
+    command += [] if sensor_seed is None else ["--sensor-seed", str(sensor_seed)]
     child = None
     try:
         child = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
@@ -59,7 +66,21 @@ def fly(seed, speed=4.0, track=None, look=None, attitude=True, gpu=False, line=F
     if child.returncode:
         raise RuntimeError(f"stand-in exited with code {child.returncode}")
     summary = json.loads(out.strip().splitlines()[-1])
-    return {**summary, "frames_received": client.frames_received}
+    return {**summary, "frames_received": client.frames_received}, pilot
+
+
+def learn(seed, speed=4.0, track=None, look=None, attitude=True, gpu=False, line=False):
+    """Fly without a layout at 8 m/s at most, then race with the learned gates.
+
+    Return the summaries of the flights flown: one if the first did not finish, else two.
+    """
+    options = {"track": track, "look": look, "attitude": attitude, "gpu": gpu}
+    first, pilot = _fly(seed, speed=min(speed, 8.0), known=(), **options)
+    if first["reason"] != "finished":
+        return [first]
+    second, _ = _fly(seed, speed=speed, line=line, known=pilot.learned(),
+                     sensor_seed=seed + 500, **options)
+    return [first, second]
 
 
 def main(argv=None):
@@ -73,6 +94,8 @@ def main(argv=None):
     parser.add_argument("--look", choices=("red",), help="red gates before a dark world")
     parser.add_argument("--no-layout", action="store_true",
                         help="do not give the pilot the layout of the --track")
+    parser.add_argument("--learn", action="store_true",
+                        help="fly each seed without a layout, then with the learned gates")
     parser.add_argument("--no-attitude", action="store_true", help="fly without ATTITUDE messages")
     parser.add_argument("--gpu", action="store_true", help="run the detector with CUDA")
     args = parser.parse_args(argv)
@@ -86,25 +109,36 @@ def main(argv=None):
 
     if args.no_layout and not args.track:
         parser.error("--no-layout needs --track")
+    if args.learn and not args.track:
+        parser.error("--learn needs --track")
+    if args.learn and args.no_layout:
+        parser.error("--learn cannot be used with --no-layout")
 
     times, failed = [], False
     for seed in range(args.start, args.start + args.seeds):
-        result = fly(seed, speed=args.speed, track=args.track, look=args.look,
-                     attitude=not args.no_attitude, gpu=args.gpu, line=args.line,
-                     known=() if args.no_layout else None)
-        lost = result["frames_sent"] - result["frames_received"]
-        rate = result["command_rate_hz"]
-        late = result["late_ms"]
-        skipped = result["frames_skipped"]
-        starved = 10 * skipped > result["frames_sent"] + skipped
-        failed = failed or lost != 0 or not 50 <= rate <= 99 or late > 100 or starved
-        if result["reason"] == "finished":
-            times.append(result["time"])
-        print(f"seed {seed}: {result['reason']}, {result['gates']} gates, "
-              f"{result['time']:.1f} s, {lost} lost images, {skipped} skipped, commands at {rate:.1f} Hz, "
-              f"{late:.0f} ms late at most"
-              f"{' (not real time)' if late > 100 else ''}"
-              f"{' (too many skipped images)' if starved else ''}", flush=True)
+        options = {"speed": args.speed, "track": args.track, "look": args.look,
+                   "attitude": not args.no_attitude, "gpu": args.gpu, "line": args.line}
+        if args.learn:
+            flights = learn(seed, **options)
+        else:
+            flights = [fly(seed, known=() if args.no_layout else None, **options)]
+        note = " (first flight, counted as failed)" if args.learn and len(flights) == 1 else ""
+        for result in flights:
+            lost = result["frames_sent"] - result["frames_received"]
+            rate = result["command_rate_hz"]
+            late = result["late_ms"]
+            skipped = result["frames_skipped"]
+            starved = 10 * skipped > result["frames_sent"] + skipped
+            failed = failed or lost != 0 or not 50 <= rate <= 99 or late > 100 or starved
+            print(f"seed {seed}: {result['reason']}, {result['gates']} gates, "
+                  f"{result['time']:.1f} s, {lost} lost images, {skipped} skipped, "
+                  f"commands at {rate:.1f} Hz, "
+                  f"{late:.0f} ms late at most"
+                  f"{' (not real time)' if late > 100 else ''}"
+                  f"{' (too many skipped images)' if starved else ''}"
+                  f"{note}", flush=True)
+        if flights[-1]["reason"] == "finished":
+            times.append(flights[-1]["time"])
     summary = f"finished {len(times)}/{args.seeds}"
     if times:
         summary += f", {np.mean(times):.1f} s on average"
