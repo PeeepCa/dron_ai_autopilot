@@ -11,8 +11,8 @@ The vision pilot flies a track whose layout it doesn't know, remembers the gates
 - `--track wide`: new random courses. 12 gates, 6 to 30 m apart, up to 60 degrees of turn to the next gate, gates turned up to 50 degrees more. Always flown without a layout. On such a course the next gate is always at least 2 m nearer than any other gate the pilot could fly to, else nobody could know the order.
 - `--learn`: every seed is flown twice. The first flight is without a layout, at 8 m/s at most and without the line. The second gets the gates found in the first as its layout, and flies with the given `--speed` and `--line`. The gates stand in the same places in both flights, the sensor errors and images differ. If the first flight fails, the seed counts as failed.
 - The remembered gates come only from what the pilot saw, never from the exact course.
-- Gates up to 40 m away are used (now 25 m).
-- With a layout, the pilot flies as before. The usual random courses have no layout, so their races change too.
+- Gates up to 40 m away are used (now 25 m), in flights without a layout and without the line.
+- With a layout or with the line, the pilot flies as before. The usual random courses have no layout, so their races without the line change too.
 - No new packages, no new training.
 
 ## Acceptance
